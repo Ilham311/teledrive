@@ -2,16 +2,20 @@
 # Container entrypoint: prepare the music engine's checkout and runtime
 # configuration, then hand the process to TeleDrive.
 #
-# The engine (Downloader) is a separate, private repository. Its source is
-# cloned here rather than baked into the image, using a read-only deploy key
-# supplied as TELEDRIVE_ENGINE_DEPLOY_KEY. That keeps the image free of both
-# the engine source and any credential, and lets the key be revoked without
-# rebuilding. The checkout lands on the mounted volume so it is cloned once,
-# not on every start.
+# The engine (Downloader) is a separate, private repository, so its source is
+# fetched here rather than baked into the image. That keeps provider secrets
+# and engine code out of the image, and the token can be revoked without a
+# rebuild. The checkout lands on the mounted volume, so it is fetched once
+# instead of on every restart.
+#
+# Transport is HTTPS with a token, not SSH: outbound SSH is blocked on some of
+# these platforms, and a hung git clone there leaves the container dead before
+# the server ever starts.
 set -eu
 
 ENGINE_DIR="${TELEDRIVE_ENGINE_REPO:-/data/downloader}"
-ENGINE_URL="${TELEDRIVE_ENGINE_URL:-git@github.com:Ilham311/Downloader.git}"
+ENGINE_URL="${TELEDRIVE_ENGINE_URL:-https://github.com/Ilham311/Downloader.git}"
+ENGINE_REF="${TELEDRIVE_ENGINE_REF:-main}"
 
 prepare_engine() {
     if [ -f "$ENGINE_DIR/bot/__init__.py" ]; then
@@ -19,29 +23,27 @@ prepare_engine() {
         return 0
     fi
 
-    key="${TELEDRIVE_ENGINE_DEPLOY_KEY:-}"
-    if [ -z "$key" ]; then
-        echo "music: engine not installed and TELEDRIVE_ENGINE_DEPLOY_KEY is unset;" \
+    token="${TELEDRIVE_ENGINE_TOKEN:-${GITHUB_TOKEN:-}}"
+    if [ -z "$token" ]; then
+        echo "music: engine not installed and no TELEDRIVE_ENGINE_TOKEN is set;" \
              "the autopilot will report unavailable" >&2
         return 0
     fi
 
-    # ssh needs the key as a file with strict permissions; the key itself is
-    # never echoed, only its presence.
-    mkdir -p /root/.ssh
-    printf '%s\n' "$key" > /root/.ssh/engine_key
-    chmod 600 /root/.ssh/engine_key
-    ssh-keyscan -t rsa,ecdsa,ed25519 github.com >> /root/.ssh/known_hosts 2>/dev/null || true
-    export GIT_SSH_COMMAND="ssh -i /root/.ssh/engine_key -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
+    # Never let the clone block start-up: a hung fetch must degrade to
+    # "engine unavailable", not take the whole server down with it.
+    export GIT_TERMINAL_PROMPT=0
+    export GIT_ASKPASS=/bin/true
+    auth_url="$(printf '%s' "$ENGINE_URL" | sed "s#https://#https://x-access-token:${token}@#")"
 
-    echo "music: cloning engine into $ENGINE_DIR"
+    echo "music: fetching engine into $ENGINE_DIR"
     rm -rf "$ENGINE_DIR"
-    if git clone --depth 1 --branch "${TELEDRIVE_ENGINE_REF:-main}" \
-        "$ENGINE_URL" "$ENGINE_DIR"; then
+    if timeout 120 git clone --depth 1 --branch "$ENGINE_REF" "$auth_url" "$ENGINE_DIR"; then
         rm -rf "$ENGINE_DIR/.git"
-        echo "music: engine cloned"
+        echo "music: engine ready"
     else
-        echo "music: engine clone failed; the autopilot will report unavailable" >&2
+        rm -rf "$ENGINE_DIR"
+        echo "music: engine fetch failed; the autopilot will report unavailable" >&2
     fi
 }
 
@@ -49,7 +51,8 @@ prepare_engine
 
 # The engine reads provider credentials from a dotenv file at its checkout
 # root. Mount them from the platform's secret store instead of baking them in.
-if [ -n "${TELEDRIVE_ENGINE_ENV:-}" ] && [ -f "$TELEDRIVE_ENGINE_ENV" ]; then
+if [ -n "${TELEDRIVE_ENGINE_ENV:-}" ] && [ -f "$TELEDRIVE_ENGINE_ENV" ] \
+   && [ -d "$ENGINE_DIR" ]; then
     cp "$TELEDRIVE_ENGINE_ENV" "$ENGINE_DIR/.env"
     chmod 600 "$ENGINE_DIR/.env"
     echo "music: loaded engine configuration from TELEDRIVE_ENGINE_ENV"
