@@ -26,7 +26,7 @@ import (
 type Worker struct {
 	store   *Store
 	db      *db.DB
-	mgr     *telegram.ClientManager
+	mgr     func() *telegram.ClientManager
 	limiter *telegram.SafeLimiter
 	cfg     Config
 
@@ -35,7 +35,10 @@ type Worker struct {
 	engineErrs int // consecutive sidecar-level failures (missing python / exit != 0)
 }
 
-func NewWorker(store *Store, d *db.DB, mgr *telegram.ClientManager, limiter *telegram.SafeLimiter, cfg Config) *Worker {
+// NewWorker builds the upload pump. The client is supplied as a getter, not a
+// fixed pointer: the server may gain its client only after a browser login,
+// and the worker must see it when it appears.
+func NewWorker(store *Store, d *db.DB, mgr func() *telegram.ClientManager, limiter *telegram.SafeLimiter, cfg Config) *Worker {
 	// The sidecar runs with cmd.Dir = engine repo; a relative script path
 	// would then be looked up inside the engine checkout.
 	if cfg.SidecarPath != "" {
@@ -61,13 +64,13 @@ type engineTrack struct {
 }
 
 type engineResult struct {
-	OK         bool          `json:"ok"`
-	Error      string        `json:"error"`
-	Source     string        `json:"source"`
-	NameHint   string        `json:"name_hint"`
-	TrackCount int           `json:"track_count"`
+	OK         bool            `json:"ok"`
+	Error      string          `json:"error"`
+	Source     string          `json:"source"`
+	NameHint   string          `json:"name_hint"`
+	TrackCount int             `json:"track_count"`
 	Tags       json.RawMessage `json:"tags"`
-	Tracks     []engineTrack `json:"tracks"`
+	Tracks     []engineTrack   `json:"tracks"`
 }
 
 var (
@@ -176,7 +179,7 @@ func (w *Worker) process(ctx context.Context, job *Job) {
 	// 24/7 premise: the pipeline only runs once a Telegram account (and its
 	// storage channel) is linked. Until then the job waits instead of
 	// downloading gigabytes it cannot upload.
-	if _, _, err := w.mgr.StorageChannel(); err != nil {
+	if !w.ready() {
 		_ = w.store.Postpone(ctx, job.ID, 60*time.Second,
 			"waiting for a linked Telegram account / storage channel")
 		slog.Info("music: job postponed until Telegram is linked", "id", job.ID)
@@ -261,8 +264,8 @@ func (w *Worker) failSidecar(ctx context.Context, jobID int64, err error) {
 // from (SecretKey, fileID), parts are encrypted at their exact byte offset,
 // and the record is stored with is_encrypted=1.
 func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, title string) ([]string, int, int64, error) {
-	if _, _, err := w.mgr.StorageChannel(); err != nil {
-		return nil, 0, 0, fmt.Errorf("storage channel not ready: %w", err)
+	if !w.ready() {
+		return nil, 0, 0, fmt.Errorf("storage channel not ready: Telegram is not linked")
 	}
 
 	artistDir := safeFSName(artist)
@@ -316,7 +319,7 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 					fh.Close()
 					return trackIDs, upCount, upBytes, fmt.Errorf("encrypt part %d: %w", partIndex, eerr)
 				}
-				if perr := w.mgr.UploadPart(ctx, tgFileID, partIndex, totalParts, enc, w.limiter); perr != nil {
+				if perr := w.client().UploadPart(ctx, tgFileID, partIndex, totalParts, enc, w.limiter); perr != nil {
 					fh.Close()
 					return trackIDs, upCount, upBytes, fmt.Errorf("upload part %d of %s: %w", partIndex+1, name, perr)
 				}
@@ -336,7 +339,7 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 		}
 		fh.Close()
 
-		msgID, docID, accessHash, err := w.mgr.CompleteUpload(ctx, tgFileID, totalParts, name, t.Mime)
+		msgID, docID, accessHash, err := w.client().CompleteUpload(ctx, tgFileID, totalParts, name, t.Mime)
 		if err != nil {
 			return trackIDs, upCount, upBytes, fmt.Errorf("commit %s: %w", name, err)
 		}
@@ -453,6 +456,7 @@ func removeAll(dir string) {
 	}
 	_ = os.RemoveAll(dir)
 }
+
 // runSidecar executes the Python music engine once: full quality-chain
 // resolve, streaming download, tag embedding. One process per URL keeps it
 // isolated: a hung provider can only kill one job.
@@ -523,4 +527,22 @@ func tail(b []byte, n int) string {
 		return s
 	}
 	return "..." + s[len(s)-n:]
+}
+
+// client returns the current Telegram client, or nil when none is linked.
+func (w *Worker) client() *telegram.ClientManager {
+	if w.mgr == nil {
+		return nil
+	}
+	return w.mgr()
+}
+
+// ready reports whether a client exists and has a bound storage channel.
+func (w *Worker) ready() bool {
+	c := w.client()
+	if c == nil {
+		return false
+	}
+	_, _, err := c.StorageChannel()
+	return err == nil
 }

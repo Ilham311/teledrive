@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -196,8 +197,23 @@ func runServer(cfg *app.Config) {
 	// again after a browser login, which is why it is a function rather than
 	// straight-line code: restarting the process instead would race the old
 	// process for the platform's single fixed port.
-	var musicWorker *music.Worker
+	var musicAPI *web.MusicAPI
 	var musicWatcher *music.Watcher
+
+	// current holds the client started by startClient, so the music worker
+	// (which needs it lazily) sees a client that appears after login.
+	var curMu sync.Mutex
+	var current *telegram.ClientManager
+	srvTelegram := func() *telegram.ClientManager {
+		curMu.Lock()
+		defer curMu.Unlock()
+		return current
+	}
+	setCurrent := func(m *telegram.ClientManager) {
+		curMu.Lock()
+		current = m
+		curMu.Unlock()
+	}
 	startClient := func(ctx context.Context) *telegram.ClientManager {
 		appID, appHash := resolveAppCredentials(cfg, database)
 		if appID == 0 || appHash == "" {
@@ -207,14 +223,10 @@ func runServer(cfg *app.Config) {
 		if cfg.StorageChannelID != 0 {
 			mgr.SetConfiguredChannelID(cfg.StorageChannelID)
 		}
-		// Music autopilot: links seen in chats are downloaded, tagged,
-		// encrypted and uploaded 24/7 with no CLI and no phone app.
-		if musicWorker == nil {
-			musicWorker, musicWatcher = setupMusic(ctx, cfg, database, mgr, limiter)
-		}
 		if musicWatcher != nil {
 			mgr.Watcher().Register("music", musicWatcher.HandleUpdate)
 		}
+		setCurrent(mgr)
 		go func() {
 			err := mgr.Run(ctx, func(runCtx context.Context) error {
 				_ = mgr.EnsureStorageChannel(runCtx)
@@ -227,6 +239,12 @@ func runServer(cfg *app.Config) {
 		}()
 		return mgr
 	}
+
+	// Music autopilot: links seen in chats are downloaded, tagged, encrypted
+	// and uploaded 24/7 with no CLI and no phone app. It is wired up whether
+	// or not an account is linked yet — the worker reads the client lazily,
+	// so its queue and status survive until one appears.
+	musicAPI, musicWatcher = setupMusic(ctx, cfg, database, srvTelegram, limiter)
 
 	// A server without Telegram credentials still serves the dashboard: it is
 	// how an operator links an account, and it keeps a hosted container up
@@ -279,7 +297,7 @@ func runServer(cfg *app.Config) {
 		web.WithLoginWizard(wizard),
 		web.WithRuntimeTelegram(startClient),
 	}
-	if musicAPI := MusicAPIFor(musicWorker, musicWatcher, database, music.LoadConfig().EngineRepo); musicAPI != nil {
+	if musicAPI != nil {
 		opts = append(opts, web.WithMusicAPI(musicAPI))
 	}
 	srv, err := web.NewServer(cfg, database, mgr, opts...)

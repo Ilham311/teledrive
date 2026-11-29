@@ -19,7 +19,7 @@ import (
 // entry point: no extra CLI command, no phone app). It returns nil when the
 // feature is disabled, leaving the rest of the server untouched.
 func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
-	mgr *telegram.ClientManager, limiter *telegram.SafeLimiter) (*music.Worker, *music.Watcher) {
+	mgr func() *telegram.ClientManager, limiter *telegram.SafeLimiter) (*web.MusicAPI, *music.Watcher) {
 
 	mcfg := music.LoadConfig()
 	if !mcfg.Enabled {
@@ -88,27 +88,17 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		fmt.Println("   The dashboard, uploads and streaming are unaffected.")
 	}
 
-	// Exposed to the dashboard through musicAPI on the server; return the
-	// pieces the server needs so a client created after login can attach.
-	return worker, watcher
-}
-
-// MusicAPIFor builds the HTTP surface for an already-created music pipeline.
-// Kept separate so the server can expose it even when the client that was
-// passed to setupMusic is later replaced by one created after login.
-func MusicAPIFor(worker *music.Worker, watcher *music.Watcher, database *db.DB, engineRepo string) *web.MusicAPI {
-	if worker == nil || watcher == nil {
-		return nil
-	}
-	probe := music.NewEngineProbe(music.LoadConfig())
+	// One API built from these exact objects: a second probe (or a second
+	// store) would report state it never computed — that is how the status
+	// endpoint ended up reporting ready=false with an empty reason.
 	return web.NewMusicAPI(
 		worker,
 		watcher,
-		music.NewStore(database),
+		store,
 		func() bool { return true },
 		probe.Status,
-		func() []string { return music.AuditCredentials(engineRepo) },
-	)
+		func() []string { return music.AuditCredentials(mcfg.EngineRepo) },
+	), watcher
 }
 
 // resolveAppCredentials reads the Telegram app id/hash from the environment,
