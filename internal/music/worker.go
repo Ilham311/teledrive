@@ -97,6 +97,32 @@ func IsMusicURL(u *url.URL) bool {
 	return false
 }
 
+// isTrackPage rejects pages on a music host that cannot be one song.
+//
+// A music platform serves the same domain for a song, an album, a playlist and
+// an artist profile. Only the first is a job: submitting an artist page made
+// the engine resolve the page's marketing metadata and hand back its cover
+// image, which was then uploaded as a 5-second ".mp3". Better to say so than to
+// put a wrong file in the cloud.
+func isTrackPage(u *url.URL) bool {
+	path := strings.ToLower(strings.Trim(u.Path, "/"))
+	if path == "" {
+		return false
+	}
+	notATrack := []string{"artist/", "artists/", "channel/", "user/", "browse/artist",
+		"profile/", "search", "genre/", "label/"}
+	for _, p := range notATrack {
+		if strings.HasPrefix(path, p) || strings.Contains(path, "/"+p) {
+			return false
+		}
+	}
+	// YouTube Music: an artist/channel page is /channel/<id>, a song is /watch.
+	if strings.Contains(u.Host, "music.youtube.com") && !strings.HasPrefix(path, "watch") {
+		return false
+	}
+	return true
+}
+
 // ExtractURLs returns de-duplicated music-platform URLs found in text.
 func ExtractURLs(text string) []string {
 	seen := map[string]bool{}
@@ -105,6 +131,10 @@ func ExtractURLs(text string) []string {
 		u := strings.TrimRight(raw, ".,;:!?)")
 		parsed, err := url.Parse(u)
 		if err != nil || parsed.Scheme != "https" && parsed.Scheme != "http" || !IsMusicURL(parsed) {
+			continue
+		}
+		if !isTrackPage(parsed) {
+			slog.Info("music: skipping a music-host page that is not a track", "url", u)
 			continue
 		}
 		if !seen[u] {
@@ -163,6 +193,9 @@ func (w *Worker) Submit(ctx context.Context, rawURL, source string) (*Job, error
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || !IsMusicURL(parsed) {
 		return nil, fmt.Errorf("not a supported music URL: %s", rawURL)
 	}
+	if !isTrackPage(parsed) {
+		return nil, fmt.Errorf("that is an artist/playlist page, not a song: paste the link to a track")
+	}
 	return w.store.CreateJob(ctx, parsed.String(), source)
 }
 
@@ -215,16 +248,29 @@ func (w *Worker) process(ctx context.Context, job *Job) {
 	_ = w.store.SetIdentity(ctx, job.ID, title, artist, album)
 	var total int64
 	paths := make([]string, 0, len(res.Tracks))
+	audioCount := 0
 	for _, t := range res.Tracks {
 		fi, serr := os.Stat(t.Path)
 		if serr != nil {
 			continue
+		}
+		if t.Kind == "audio" {
+			audioCount++
 		}
 		total += fi.Size()
 		paths = append(paths, t.Path)
 	}
 	if len(paths) == 0 {
 		w.store.Update(ctx, job.ID, "error", "engine reported tracks but found none on disk", 0, 0, nil)
+		removeAll(dir)
+		return
+	}
+	// No audio at all means the URL was not a song: what came back is the
+	// page's artwork or some other asset. Uploading it puts a file in the
+	// cloud that looks like music and is not.
+	if audioCount == 0 {
+		w.store.Update(ctx, job.ID, "error",
+			"that link did not resolve to any audio (it may be an artist page, a video, or a dead track)", res.TrackCount, 0, nil)
 		removeAll(dir)
 		return
 	}

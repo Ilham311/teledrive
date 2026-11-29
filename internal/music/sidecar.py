@@ -80,6 +80,26 @@ def _safe_tags(tags) -> dict | None:
     return out or None
 
 
+def _clean_name(name: str, limit: int = 90) -> str:
+    """Turn a candidate track name into something usable as a filename.
+
+    When the engine resolves a page instead of a song it returns the page's
+    marketing sentence ("With the YouTube Music app, enjoy over 100 million
+    songs at your fingertips, plus albums, playlists, …") as the caption, and
+    `_media_name` hands that back verbatim. A sentence like that is not a
+    title: it is bounded to a readable length at a word boundary and stripped
+    of trailing punctuation, so it becomes a filename a person can recognise
+    instead of a 200-character paragraph.
+    """
+    name = " ".join(str(name or "").split())
+    if len(name) > limit:
+        cut = name[:limit]
+        if " " in cut:
+            cut = cut[:cut.rindex(" ")]
+        name = cut.rstrip(" ,;:-—–")
+    return name.strip() or "track"
+
+
 def _log(msg: str) -> None:
     print(f"td-music: {msg}", file=sys.stderr, flush=True)
 
@@ -264,7 +284,7 @@ def main() -> int:
             #  * _tag_items, unlike a bare embed_tags call, also fetches and
             #    embeds the cover art and the lyrics. Calling embed_tags directly
             #    with cover=None is why every upload so far had zero pictures.
-            base_name = _media_name(data) or res.get("name_hint") or "track"
+            base_name = _clean_name(_media_name(data) or res.get("name_hint") or "track")
             await _tag_items(items, trash, tags, data.get("tags_per_track") or None)
 
             # TeleDrive files land in Music/<Artist>/, so repeating the artist
@@ -286,11 +306,20 @@ def main() -> int:
                 # engine writes real title/artist there); read them back so the
                 # Telegram document carries a playable title/performer too.
                 meta = audio_meta(it["path"]) if _is_audio(it["path"]) else {}
+
+                # An audio EXTENSION is not an audio FILE. A URL that resolved to
+                # a page rather than a track (an artist page, a marketing page)
+                # yields the page's cover image named ".mp3" — uploading that
+                # gives the cloud a 5-second "song" that is really a JPEG. Report
+                # it as non-audio so the worker uploads it as a plain file and
+                # never claims it is playable.
+                kind = "audio" if (meta.get("duration") or 0) > 0 and _is_audio(it["path"]) else "other"
                 res["tracks"].append({
                     "path": it["path"], "name": name,
-                    "mime": _mime(it["path"]), "size": size,
-                    "kind": "audio" if _is_audio(it["path"]) else "other",
-                    "quality": quality,
+                    "mime": _mime(it["path"]) if kind == "audio" else "application/octet-stream",
+                    "size": size,
+                    "kind": kind,
+                    "quality": quality if kind == "audio" else "",
                     "title": str(meta.get("title") or own.get("title") or ""),
                     "artist": str(meta.get("performer") or own.get("performer") or ""),
                     "album": str(own.get("album") or ""),

@@ -366,3 +366,42 @@ func TestStringsFromTagsPerformerFirst(t *testing.T) {
 		t.Fatalf("band folder = %q", got)
 	}
 }
+
+// A music host serves songs, albums, playlists and artist profiles on one
+// domain. Submitting an artist page made the engine return the page's cover
+// artwork, which was uploaded as a short ".mp3" and marked successful.
+func TestIsTrackPage(t *testing.T) {
+	tracks := []string{
+		"https://open.spotify.com/track/abc",
+		"https://tidal.com/browse/track/42",
+		"https://music.youtube.com/watch?v=abc",
+		"https://music.apple.com/us/album/x/1?i=2",
+	}
+	for _, raw := range tracks {
+		u, _ := url.Parse(raw)
+		if !isTrackPage(u) {
+			t.Errorf("isTrackPage(%s) = false, want true", raw)
+		}
+	}
+	notTracks := []string{
+		"https://open.spotify.com/artist/abc",
+		"https://open.spotify.com/channel/x",
+		"https://tidal.com/browse/artist/42",
+		"https://music.youtube.com/channel/UCabc",
+		"https://music.youtube.com/browse/UCabc",
+		"https://open.spotify.com/",
+	}
+	for _, raw := range notTracks {
+		u, _ := url.Parse(raw)
+		if isTrackPage(u) {
+			t.Errorf("isTrackPage(%s) = true, want false", raw)
+		}
+	}
+	// Auto-watch must not enqueue an artist page found in a chat either.
+	if got := ExtractURLs("look https://open.spotify.com/artist/x"); len(got) != 0 {
+		t.Errorf("extracted an artist page: %v", got)
+	}
+	if got := ExtractURLs("song https://open.spotify.com/track/x"); len(got) != 1 {
+		t.Errorf("missed a track link: %v", got)
+	}
+}
