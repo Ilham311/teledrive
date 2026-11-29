@@ -3,7 +3,9 @@
 # platform default (which honors it) stays in charge.
 
 [deploy]
-startCommand = "/usr/local/bin/teledrive server"
+# The image entrypoint wires the music engine's runtime config first; overriding
+# startCommand here would skip it.
+startCommand = ""
 healthcheckPath = "/login"
 healthcheckTimeout = 120
 restartPolicyType = "ON_FAILURE"
