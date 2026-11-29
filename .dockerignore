@@ -1,0 +1,11 @@
+.git
+.gitignore
+dist/
+teledrive
+*.exe
+*.db
+*.db-wal
+*.db-shm
+.scratch/
+node_modules/
+.env

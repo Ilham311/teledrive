@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Music Autopilot (server-only, 24/7)**:
+  - Once a Telegram account is linked, links to Spotify, Deezer, TIDAL, Apple Music, YouTube Music and SoundCloud posted in any chat are downloaded at the best available quality, tagged, AES-256-CTR encrypted and uploaded to `Music/<Artist>/` automatically — no CLI command, no mobile app.
+  - New **Music** tab in the Web dashboard: queue stats, engine readiness and configured sources (names only, never credentials), live job list, paste-a-link submission, and a runtime auto-watch toggle that survives restarts.
+  - REST endpoints `GET /api/music/status`, `GET /api/music/jobs`, `POST /api/music/submit`, `PATCH /api/music/autowatch` (authenticated).
+  - Jobs submitted before Telegram is linked wait in the queue instead of downloading data that cannot be uploaded.
+  - Architecture Decision Record (ADR 0018): Python engine sidecar driven by the Go server.
+- **Fan-out update watcher** (`internal/telegram/watch.go`): the MTProto update handler now dispatches to named listeners; with none registered it is a no-op, preserving previous behaviour.
+
+### Fixed
+- `internal/music` job rows now persist and return cloud track IDs correctly, and the queue table migrates in place on existing databases.
+
+---
+
 ## [1.6.0] - 2026-09-21
 
 ### Added

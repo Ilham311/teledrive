@@ -197,6 +197,15 @@ func runServer(cfg *app.Config) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Music autopilot: once a Telegram account is linked, links seen in
+	// chats are downloaded, tagged, encrypted and uploaded 24/7 with no CLI
+	// and no phone app. Listeners must be registered before mgr.Run.
+	limiter := telegram.NewSafeLimiter()
+	musicAPI := setupMusic(ctx, cfg, database, mgr, limiter)
+	if musicAPI != nil {
+		mgr.Watcher().Register("music", musicAPI.Watcher.HandleUpdate)
+	}
+
 	// Start MTProto client in background
 	go func() {
 		err := mgr.Run(ctx, func(runCtx context.Context) error {
@@ -226,7 +235,11 @@ func runServer(cfg *app.Config) {
 	}
 	cfg.Port = strconv.Itoa(boundPort)
 
-	srv, err := web.NewServer(cfg, database, mgr)
+	opts := []web.ServerOption{web.WithLimiter(limiter)}
+	if musicAPI != nil {
+		opts = append(opts, web.WithMusicAPI(musicAPI))
+	}
+	srv, err := web.NewServer(cfg, database, mgr, opts...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize web server: %v\n", err)
 		return

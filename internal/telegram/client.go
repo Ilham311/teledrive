@@ -19,6 +19,7 @@ type ClientManager struct {
 	appHash   string
 	secretKey string
 	storage   *EncryptedSessionStorage
+	watcher   *Watcher
 
 	mu                  sync.Mutex
 	channelID           int64
@@ -29,6 +30,7 @@ type ClientManager struct {
 // NewClientManager configures a new MTProto client instance with Safe Mode client headers.
 func NewClientManager(database *db.DB, appID int, appHash, secretKey string) *ClientManager {
 	storage := NewEncryptedSessionStorage(database, secretKey)
+	watcher := NewWatcher()
 
 	// Organic client fingerprinting per ToS safe mode
 	device := telegram.DeviceConfig{
@@ -39,9 +41,16 @@ func NewClientManager(database *db.DB, appID int, appHash, secretKey string) *Cl
 		SystemLangCode: "en",
 	}
 
+	// Installing an UpdateHandler is what makes gotd poll updates at all:
+	// with no handler the client runs in NoUpdates mode, so the music
+	// autopilot (which needs to see chat messages) could never fire. This
+	// therefore enables the update stream for every instance; registered
+	// listeners decide what to do with it, and with none registered the
+	// handler is a cheap no-op. Listeners register via Watcher() before Run.
 	client := telegram.NewClient(appID, appHash, telegram.Options{
 		SessionStorage: storage,
 		Device:         device,
+		UpdateHandler:  telegram.UpdateHandlerFunc(watcher.Handle),
 	})
 
 	return &ClientManager{
@@ -52,7 +61,14 @@ func NewClientManager(database *db.DB, appID int, appHash, secretKey string) *Cl
 		appHash:   appHash,
 		secretKey: secretKey,
 		storage:   storage,
+		watcher:   watcher,
 	}
+}
+
+// Watcher returns the update lister hub; features register listeners here
+// before the client's Run loop starts.
+func (m *ClientManager) Watcher() *Watcher {
+	return m.watcher
 }
 
 // Client returns the underlying gotd telegram.Client.

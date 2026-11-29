@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""TeleDrive music engine bridge (run by the Go music worker, one URL per process).
+
+Input:  1st CLI argument = music URL
+Env:    DOWNLOAD_DIR  folder to download into (set by the Go worker)
+        ENGINE_REPO   engine checkout added to sys.path under -I
+Output: ONE JSON object on stdout:
+        {"ok": bool, "error": str, "source": str,
+         "name_hint": str,
+         "tags": {...},                      # title/performer/album/isrc/... (strings/numbers only)
+         "track_count": int,
+         "tracks":  [ {"path","name","mime","size","kind","quality"} ],
+         "cleanup": {"files": [paths]}}
+
+Exit code 0 = a result was produced (read the JSON; ok may still be false
+with an error message). Non-zero = crashed before a result was produced.
+
+Single-loop rule: the engine pins ONE event loop at `import bot` and every
+httpx client it caches binds its transport to the loop that created it. So
+all engine async calls are awaited inside ONE coroutine on that very loop —
+`asyncio.run()` per call would close the loop under the cached clients and
+every later request dies with "Event loop is closed".
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import os
+import sys
+import traceback
+
+
+def _audio_exts() -> tuple:
+    try:
+        from bot.core.constants import AUDIO_EXTS
+        return tuple(AUDIO_EXTS)
+    except Exception:
+        return ("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac")
+
+
+_MIME_TABLE = {"flac": "audio/flac", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+               "opus": "audio/ogg", "wav": "audio/wav", "m4a": "audio/mp4",
+               "aac": "audio/aac", "mp4": "video/mp4", "webm": "video/webm",
+               "mkv": "video/x-matroska", "mov": "video/quicktime",
+               "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png"}
+
+_TAG_SKIP = {"lyrics", "synced_lyrics", "cover", "cover_url", "own_cover_url",
+             "thumbnail", "thumb", "preview", "audio"}
+
+
+def _ext(path: str) -> str:
+    return os.path.basename(path).rsplit(".", 1)[-1].lower()
+
+
+def _mime(path: str) -> str:
+    ext = _ext(path)
+    return _MIME_TABLE.get(ext) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+
+
+def _is_audio(path: str) -> bool:
+    try:
+        return _ext(path) in _audio_exts()
+    except Exception:
+        return _ext(path) in ("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac")
+
+
+def _result() -> dict:
+    return {"ok": False, "error": "", "source": "", "name_hint": "",
+            "tags": None, "track_count": 0, "tracks": [],
+            "cleanup": {"files": []}}
+
+
+def _safe_tags(tags) -> dict | None:
+    if not isinstance(tags, dict):
+        return None
+    out = {k: v for k, v in tags.items()
+           if k not in _TAG_SKIP and (v is None or isinstance(v, (str, int, float, bool)))}
+    return out or None
+
+
+def _log(msg: str) -> None:
+    print(f"td-music: {msg}", file=sys.stderr, flush=True)
+
+
+def main() -> int:
+    res = _result()
+    if len(sys.argv) < 2:
+        res["error"] = "usage: sidecar.py <url>"
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    url = sys.argv[1]
+
+    try:
+        work_dir = os.path.abspath(os.environ.get("DOWNLOAD_DIR")
+                                   or os.path.join(os.getcwd(), "downloads"))
+        os.makedirs(work_dir, exist_ok=True)
+        os.environ["DOWNLOAD_DIR"] = work_dir  # engine reads it once at import
+
+        # `-I` strips the script dir and PYTHONPATH, which is exactly what we
+        # want for isolation (no cwd hijack of stdlib modules) — the engine is
+        # imported from its own checkout explicitly. ENGINE_REPO is passed by
+        # the Go worker (cmd.Dir already points there).
+        engine_root = os.environ.get("ENGINE_REPO") or os.getcwd()
+        if engine_root not in sys.path:
+            sys.path.insert(0, engine_root)
+
+        # Imports are deliberately late: a broken import must still produce a
+        # parseable JSON result, not a bare traceback on stdout.
+        import bot  # noqa: F401 - installs + pins the single asyncio loop
+        from bot.domain.media.download import fetch_media
+        from bot.domain.media.tags import embed_tags
+        from bot.pipeline.resolve import resolve_media
+        from bot.pipeline.result import rotation_reset
+        from bot.telegram.sender import (  # noqa: N812
+            _media_name, _prepare_items, _rename_items)
+
+        async def run() -> None:
+            # Identity (best-effort) for the cloud folder layout Artist/Title.ext
+            try:
+                from bot.providers.music import music_meta
+                meta = await music_meta(url) or {}
+                artist = str(meta.get("artist") or meta.get("performer") or "").strip()
+                title = str(meta.get("title") or "").strip()
+                if artist and title:
+                    res["name_hint"] = f"{artist} - {title}"
+                elif title:
+                    res["name_hint"] = title
+            except Exception:  # noqa: BLE001 - identity is never fatal
+                pass
+
+            rotation_reset(url)
+            data, source = await resolve_media(url)
+            if not data:
+                res["error"] = (f"no music source found for {url} "
+                                f"({source or 'all providers failed'})")
+                return
+
+            res["source"] = str(data.get("source") or source or "")
+            tags = data.get("tags") or {}
+            res["tags"] = _safe_tags(tags)
+            per_track = data.get("tags_per_track") or {}
+            res["name_hint"] = res.get("name_hint") or _media_name(data)
+
+            # Collect local files: already-present (collections download
+            # eagerly) or our own streaming download for single-track URLs.
+            items: list[dict] = []
+            for p in (data.get("files") or []):
+                if p:
+                    items.append({"path": str(p), "ext": _ext(str(p))})
+            urls = [u for u in (data.get("urls") or []) if u]
+            if urls:
+                _log(f"downloading {len(urls)} file(s)...")
+
+                async def one(u: str):
+                    try:
+                        return await fetch_media(u, kind_hint=data.get("kind_hint") or "audio",
+                                                 referer=url)
+                    except Exception as e:  # noqa: BLE001
+                        _log(f"fetch failed: {type(e).__name__}: {e}")
+                        return (None, None)
+
+                for item in await asyncio.gather(*[one(u) for u in urls]):
+                    if isinstance(item, tuple) and item[0]:
+                        items.append({"path": str(item[0]),
+                                      "ext": str(item[1] or _ext(str(item[0])))})
+
+            if not items:
+                res["error"] = "engine produced no downloadable files"
+                return
+
+            _log(f"{len(items)} file(s) on disk, tagging...")
+            trash: list[str] = []
+            items, _dropped = await _prepare_items(items, trash)
+            if not items:
+                res["error"] = "all downloaded files were invalid or over the size limit"
+                return
+            base_name = (str(data.get("caption") or "").split(" · ")[0]).strip() \
+                or res.get("name_hint") or "track"
+            _rename_items(items, trash, base_name)
+
+            # Embed title/artist/album/cover/lyrics. Tags are cosmetic: a
+            # failure keeps the file, it just ships untagged.
+            for it in items:
+                if not _is_audio(it["path"]):
+                    continue
+                own = per_track.get(os.path.basename(it["path"]))
+                if not own and tags:
+                    own = dict(tags)
+                if not own:
+                    continue
+                try:
+                    await embed_tags(it["path"], it["ext"], own, None, trash)
+                except Exception as e:  # noqa: BLE001 - tagging is cosmetic
+                    _log(f"tag embed failed: {type(e).__name__}: {e}")
+
+            quality = str(tags.get("quality_note") or data.get("quality_note") or "")
+            for it in items:
+                try:
+                    size = os.path.getsize(it["path"])
+                except OSError:
+                    continue
+                res["tracks"].append({
+                    "path": it["path"], "name": os.path.basename(it["path"]),
+                    "mime": _mime(it["path"]), "size": size,
+                    "kind": "audio" if _is_audio(it["path"]) else "other",
+                    "quality": quality})
+                res["cleanup"]["files"].append(it["path"])
+
+            res["track_count"] = len(res["tracks"])
+            res["ok"] = bool(res["tracks"])
+
+        # Run on the engine's own pinned loop (never asyncio.run, which would
+        # create and close a different loop and break cached httpx clients).
+        loop = getattr(bot, "LOOP", None)
+        if loop is None:  # older engine without a pinned loop
+            asyncio.run(run())
+        else:
+            loop.run_until_complete(run())
+
+    except SystemExit as e:
+        res["error"] = f"engine exited: {e}"
+    except Exception:  # noqa: BLE001
+        res["error"] = "engine error: " \
+            + traceback.format_exc(limit=3).replace("\n", " | ")
+        res["error"] = res["error"][-800:]
+
+    # Last line on stdout is the contract; the Go worker reads the last
+    # JSON object.
+    print(json.dumps(res, ensure_ascii=False), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

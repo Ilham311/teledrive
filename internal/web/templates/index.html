@@ -88,6 +88,10 @@
                     <svg class="icon icon-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
                     <span>Snapshots</span>
                 </a>
+                <a class="nav-link" id="nav-music" onclick="switchTab('music')">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <span>Music</span>
+                </a>
             </nav>
 
             <div class="sidebar-status-widget" id="tg-status-widget">
@@ -256,6 +260,74 @@
                     <svg class="empty-icon" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                     <h3>No active share links</h3>
                     <p style="font-size: 0.85rem; color: var(--text-muted);">Generate share links from any file's action menu to share them publicly.</p>
+                </div>
+            </div>
+
+            <!-- Music Tab -->
+            <div id="music-content-container" style="display: none;">
+                <div class="section-header" style="margin-top: 0; margin-bottom: 20px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                    <div>
+                        <h2 style="font-size: 1.25rem; font-weight: 700;">Music Autopilot</h2>
+                        <p style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 2px;">
+                            Post a music link in any Telegram chat — it is downloaded, tagged, encrypted and uploaded to
+                            <strong>Music/&lt;Artist&gt;/</strong> automatically, 24/7.
+                        </p>
+                    </div>
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer;">
+                        <span>Auto-watch chats</span>
+                        <input type="checkbox" id="music-autowatch-toggle" onchange="setMusicAutoWatch(this.checked)">
+                    </label>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 20px;">
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px;">
+                        <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Queued</div>
+                        <div id="music-stat-queued" style="font-size: 1.35rem; font-weight: 700; margin-top: 2px;">–</div>
+                    </div>
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px;">
+                        <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Active</div>
+                        <div id="music-stat-active" style="font-size: 1.35rem; font-weight: 700; margin-top: 2px;">–</div>
+                    </div>
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px;">
+                        <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Done</div>
+                        <div id="music-stat-done" style="font-size: 1.35rem; font-weight: 700; margin-top: 2px;">–</div>
+                    </div>
+                    <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px;">
+                        <div style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Engine</div>
+                        <div id="music-engine-state" style="font-size: 0.95rem; font-weight: 600; margin-top: 6px;">–</div>
+                        <div id="music-engine-audit" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 4px; line-height: 1.4;"></div>
+                    </div>
+                </div>
+
+                <div style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;">
+                    <input id="music-url-input" class="input" type="url" placeholder="https://open.spotify.com/track/…  (or Deezer / TIDAL / Apple Music / YouTube Music / SoundCloud)"
+                           style="flex: 1; min-width: 240px;" onkeydown="if(event.key==='Enter') submitMusicURL()">
+                    <button class="btn btn-primary" id="btn-music-submit" onclick="submitMusicURL()">
+                        <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+                        <span>Queue Download</span>
+                    </button>
+                </div>
+
+                <div class="table-container" style="overflow-x: auto;">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Track</th>
+                                <th>Source</th>
+                                <th>Status</th>
+                                <th>Tracks</th>
+                                <th>Size</th>
+                                <th>Updated</th>
+                            </tr>
+                        </thead>
+                        <tbody id="music-jobs-body"></tbody>
+                    </table>
+                </div>
+                <div id="empty-music-state" class="empty-state" style="display: none;">
+                    <svg class="empty-icon" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <h3>No music jobs yet</h3>
+                    <p style="font-size: 0.85rem; color: var(--text-muted);">Paste a music link above, or post one in any Telegram chat.</p>
                 </div>
             </div>
 

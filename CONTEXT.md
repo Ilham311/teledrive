@@ -40,6 +40,18 @@ _Avoid_: Auth token, login cookie, API credential
 A rate-limiting error returned by Telegram API specifying the mandatory cooldown duration in seconds before the client may retry.
 _Avoid_: Rate limit, throttling, ban
 
+**Music Job**:
+A persisted row in `music_jobs` tracking one music URL from `queued` through `resolving`, `downloading`, `uploading` to `done` or `error`, including the cloud file IDs it produced.
+_Avoid_: Music task, download request, track entry
+
+**Music Autopilot**:
+The always-on behaviour of `teledrive server` that queues music links seen in Telegram chats and uploads the results without any CLI command or mobile app.
+_Avoid_: Music bot, downloader daemon
+
+**Engine Sidecar**:
+The one-shot `python -I sidecar.py <url>` subprocess that runs the external music engine and returns a single JSON result; one process per Music Job so a hung provider fails only that job.
+_Avoid_: Plugin, worker thread, music service
+
 **Pass-Through Stream**:
 A pipelined byte stream directly bridging the client HTTP connection and MTProto without spooling the complete file to server disk.
 _Avoid_: Temporary file, buffer cache, spool

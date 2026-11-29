@@ -10,7 +10,7 @@ let cachedFolders = [];
 let cachedFiles = [];
 let currentView = localStorage.getItem("teledrive_view") || "grid";
 let currentSort = { field: "name", order: "asc" };
-let currentTab = "drive"; // "drive" or "shares"
+let currentTab = "drive"; // "drive" | "shares" | "snapshots" | "music"
 let searchDebounceTimer = null;
 let activeSearchQuery = "";
 let selectedItems = new Map(); // key: "type:id" -> { id, type, name }
@@ -139,10 +139,12 @@ function switchTab(tab) {
     const driveContainer = document.getElementById("drive-content-container");
     const sharesContainer = document.getElementById("shares-content-container");
     const snapshotsContainer = document.getElementById("snapshots-content-container");
+    const musicContainer = document.getElementById("music-content-container");
 
     if (driveContainer) driveContainer.style.display = (tab === "drive") ? "block" : "none";
     if (sharesContainer) sharesContainer.style.display = (tab === "shares") ? "block" : "none";
     if (snapshotsContainer) snapshotsContainer.style.display = (tab === "snapshots") ? "block" : "none";
+    if (musicContainer) musicContainer.style.display = (tab === "music") ? "block" : "none";
 
     if (tab === "drive") {
         loadDriveContent();
@@ -150,8 +152,133 @@ function switchTab(tab) {
         loadSharesContent();
     } else if (tab === "snapshots") {
         loadSnapshotsContent();
+    } else if (tab === "music") {
+        loadMusicContent();
     }
 }
+
+// --- Music Autopilot ---
+async function loadMusicContent() {
+    try {
+        const [statusRes, jobsRes] = await Promise.all([
+            fetch("/api/music/status"),
+            fetch("/api/music/jobs")
+        ]);
+        const status = await statusRes.json() || {};
+        const jobs = jobsRes.ok ? (await jobsRes.json() || []) : [];
+
+        // Hide the sidebar entry entirely on instances where the feature
+        // isn't built in, rather than showing a dead tab.
+        const nav = document.getElementById("nav-music");
+        if (nav && !status.enabled) nav.style.display = "none";
+
+        const toggle = document.getElementById("music-autowatch-toggle");
+        if (toggle) toggle.checked = !!status.autowatch;
+
+        const stats = status.stats || {};
+        const setStat = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+        setStat("music-stat-queued", stats.queued ?? 0);
+        setStat("music-stat-active", stats.active ?? 0);
+        setStat("music-stat-done", stats.done ?? 0);
+
+        const engineEl = document.getElementById("music-engine-state");
+        if (engineEl) {
+            const ready = status.engine && status.engine.ready;
+            engineEl.innerHTML = ready
+                ? '<span class="status-dot" style="background: var(--success);"></span> Ready'
+                : `<span style="color: var(--danger); font-size: 0.85rem;">${escapeHtml((status.engine && status.engine.why) || "not available")}</span>`;
+        }
+        const auditEl = document.getElementById("music-engine-audit");
+        if (auditEl && status.engine && status.engine.audit) {
+            auditEl.textContent = "Sources: " + status.engine.audit.join(" · ");
+        }
+
+        renderMusicJobs(jobs);
+    } catch (e) {
+        console.error("Music tab load failed", e);
+    }
+}
+
+function renderMusicJobs(jobs) {
+    const tbody = document.getElementById("music-jobs-body");
+    const empty = document.getElementById("empty-music-state");
+    if (!tbody) return;
+    if (!jobs.length) {
+        tbody.innerHTML = "";
+        if (empty) empty.style.display = "flex";
+        return;
+    }
+    if (empty) empty.style.display = "none";
+
+    const statusColor = { done: "var(--success)", error: "var(--danger)", uploading: "var(--accent)", downloading: "var(--accent)", resolving: "var(--accent)" };
+    tbody.innerHTML = jobs.map(j => {
+        const title = j.title || j.url;
+        const sub = j.artist ? `${j.artist}${j.album ? " · " + j.album : ""}` : "";
+        const size = j.bytes ? formatSize(j.bytes) : "–";
+        const st = j.status || "queued";
+        return `<tr>
+            <td>${j.id}</td>
+            <td>
+                <div style="font-weight: 600; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+                ${sub ? `<div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(sub)}</div>` : ""}
+                ${j.error ? `<div style="font-size: 0.75rem; color: var(--danger); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(j.error)}">${escapeHtml(j.error)}</div>` : ""}
+            </td>
+            <td>${escapeHtml(j.source || "")}</td>
+            <td><span style="color: ${statusColor[st] || "var(--text-secondary)"}; font-weight: 600;">${escapeHtml(st)}</span></td>
+            <td>${j.track_count ? j.track_count : "–"}</td>
+            <td>${size}</td>
+            <td style="font-size: 0.8rem; color: var(--text-muted);">${j.updated_at ? new Date(j.updated_at).toLocaleString() : "–"}</td>
+        </tr>`;
+    }).join("");
+}
+
+async function submitMusicURL() {
+    const input = document.getElementById("music-url-input");
+    if (!input || !input.value.trim()) return;
+    const btn = document.getElementById("btn-music-submit");
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch("/api/music/submit", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: input.value.trim() })
+        });
+        if (!res.ok) {
+            const msg = await res.text();
+            showToast(msg || "Failed to queue download", "error");
+            return;
+        }
+        input.value = "";
+        showToast("Music download queued", "success");
+        loadMusicContent();
+    } catch (e) {
+        showToast("Failed to queue download: " + e.message, "error");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function setMusicAutoWatch(enabled) {
+    try {
+        const res = await fetch("/api/music/autowatch", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled })
+        });
+        if (!res.ok) {
+            showToast(await res.text() || "Failed to update auto-watch", "error");
+            return;
+        }
+        showToast(enabled ? "Auto-watch enabled" : "Auto-watch paused", "success");
+    } catch (e) {
+        showToast("Failed to update auto-watch: " + e.message, "error");
+    }
+}
+
+// Poll the queue while the Music tab is open so progress appears live.
+setInterval(() => {
+    if (currentTab === "music") loadMusicContent();
+}, 5000);
 
 // --- Drive Content Loading ---
 async function loadDriveContent() {

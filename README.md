@@ -74,6 +74,7 @@
 - **🔑 Signed Session Tokens**: Tamper-proof **HMAC-SHA256** signed session cookies with 30-day validity, constant-time comparison, and HTTP-only protections.
 - **🔐 Military-Grade Security at Rest**: Telegram MTProto session strings (`auth_key`) are encrypted at rest in SQLite using **AES-256-GCM** with SHA-256 key derivation.
 - **💾 Automated Snapshots & Point-in-Time Restore**: Online SQLite snapshots stored directly in your private Telegram Storage Channel with 5-snapshot rolling retention, 24-hour background scheduler, automated snapshot on graceful shutdown, web-based point-in-time restore, direct `.db.gz` offsite downloads, and local upload-and-restore.
+- **🎵 Music Autopilot (Server-Only, No CLI, No APK)**: Once a Telegram account is linked, the server keeps running 24/7 and watches your chats. Post a **Spotify, Deezer, TIDAL, Apple Music, YouTube Music or SoundCloud** link anywhere and it is resolved at the highest available quality, downloaded, tagged (title/artist/album/cover/lyrics), **AES-256-CTR encrypted** with the same zero-knowledge contract as browser uploads, and filed under `Music/<Artist>/` in your cloud drive. Also exposed as a Web UI **Music** tab (paste a link, watch the queue, pause auto-watch) — no separate downloader front-end or mobile app required.
 
 ---
 
@@ -189,6 +190,32 @@ Open your browser and navigate to:
 | `TELEDRIVE_SECRET_KEY` | *(auto-generated)* | 32-byte secret key used for AES-256-GCM session encryption |
 | `TELEDRIVE_TG_APP_ID` | *(prompted)* | Telegram App ID from `my.telegram.org` |
 | `TELEDRIVE_TG_APP_HASH` | *(prompted)* | Telegram App Hash from `my.telegram.org` |
+| `TELEDRIVE_MUSIC_ENABLED` | `1` | Master switch for the Music Autopilot (`0` disables it entirely) |
+| `TELEDRIVE_MUSIC_AUTOWATCH` | `1` | Watch chats for music links and queue them automatically (runtime-toggleable from the Web UI; the last choice persists) |
+| `TELEDRIVE_MUSIC_CHATS` | *(all dialogs)* | Optional comma/space separated peer IDs to limit auto-watch (raw, `-100…` or `-…` group forms) |
+| `TELEDRIVE_MUSIC_DIR` | `~/.teledrive/music` | Local scratch directory for in-flight downloads (deleted per job) |
+| `TELEDRIVE_MUSIC_PYTHON` | `python3` | Python interpreter that runs the music engine sidecar |
+| `TELEDRIVE_ENGINE_REPO` | `~/Downloader` | Path to the music engine checkout the sidecar imports (its own `.env` credentials are read in place and never copied) |
+| `TELEDRIVE_MUSIC_TIMEOUT` | `5m` | Per-URL sidecar timeout |
+| `TELEDRIVE_MUSIC_SIDECAR` | *(bundled)* | Override the path to `sidecar.py` |
+
+> [!NOTE]
+> The music engine (the `Downloader` project) runs as an isolated subprocess (`python -I`) and is not bundled in this repository; point `TELEDRIVE_ENGINE_REPO` at your checkout. Its credentials (`.env`, `WVD_FILE`) stay in that checkout and are never read into or copied by TeleDrive — the Web UI only reports *which* sources are configured, by name.
+
+---
+
+### 🚀 Deploy on Railway
+
+The repo ships a `Dockerfile` and `railway.toml`, so Railway builds it as-is.
+
+1. Create a project from this repository (Railway picks up the Dockerfile).
+2. Set the required variables: `TELEDRIVE_SECRET_KEY`, `TELEDRIVE_ADMIN_PASSWORD`, and the Telegram app credentials (`TELEDRIVE_TG_APP_ID`, `TELEDRIVE_TG_APP_HASH`).
+3. **Attach a volume mounted at `/data`** — the SQLite database (and therefore the virtual file system and the encrypted MTProto session) lives there; without it every redeploy starts empty.
+4. Railway injects `PORT`; TeleDrive honors it automatically (`TELEDRIVE_PORT` overrides when set).
+5. `TELEDRIVE_HOST` defaults to `0.0.0.0`, which is what the platform router expects.
+6. Music autopilot needs Python and the engine checkout inside the container, so either bake those into your own image or set `TELEDRIVE_MUSIC_ENABLED=0` on a stock deploy — the rest of the app is unaffected.
+
+Then run `teledrive login` once (locally or via a one-off Railway shell) to link the Telegram account; after that the server runs 24/7 on its own.
 
 ---
 

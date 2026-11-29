@@ -1,0 +1,120 @@
+package music
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// MusicDomains mirrors the engine's music-platform detection
+// (Downloader bot/providers/detect.py, key "mu").
+var MusicDomains = []string{
+	"spotify.com",
+	"deezer.com",
+	"tidal.com",
+	"music.apple.com",
+	"itunes.apple.com",
+	"music.youtube.com",
+	"soundcloud.com",
+}
+
+// Config holds the music feature settings (env TELEDRIVE_MUSIC_*).
+type Config struct {
+	Enabled      bool // master switch
+	AutoWatch    bool // enqueue music links seen in Telegram chats
+	AutoChats    []int64 // whitelisted chat peer IDs; empty = all dialogs
+	WorkDir      string // local scratch root (jobs get job-<id>/ subdirs)
+	Python       string
+	EngineRepo   string // Downloader repo the engine imports
+	SidecarPath  string
+	SidecarTimeout time.Duration
+	// SecretKey is the instance's zero-knowledge master key (app.Config).
+	// Set by the server when wiring the worker; never from env.
+	SecretKey string
+}
+
+// LoadConfig reads TELEDRIVE_MUSIC_* env vars and locates the engine.
+func LoadConfig() Config {
+	return loadConfig()
+}
+
+func loadConfig() Config {
+	home, _ := os.UserHomeDir()
+	if home == "" {
+		home = "."
+	}
+
+	workDir := envMusic("TELEDRIVE_MUSIC_DIR", filepath.Join(home, ".teledrive", "music"))
+	python := envMusic("TELEDRIVE_MUSIC_PYTHON", "python3")
+	repo := envMusic("TELEDRIVE_ENGINE_REPO", filepath.Join(home, "Downloader"))
+
+	timeout := 5 * time.Minute
+	if v := envMusic("TELEDRIVE_MUSIC_TIMEOUT", ""); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+
+	var chats []int64
+	for _, part := range strings.FieldsFunc(envMusic("TELEDRIVE_MUSIC_CHATS", ""),
+		func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil {
+			chats = append(chats, id)
+		}
+	}
+
+	return Config{
+		Enabled:        envMusic("TELEDRIVE_MUSIC_ENABLED", "1") != "0",
+		AutoWatch:      envMusic("TELEDRIVE_MUSIC_AUTOWATCH", "1") != "0",
+		AutoChats:      chats,
+		WorkDir:        workDir,
+		Python:         python,
+		EngineRepo:     repo,
+		SidecarPath:    resolveSidecar(repo),
+		SidecarTimeout: timeout,
+	}
+}
+
+func envMusic(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// resolveSidecar locates sidecar.py: explicit env, repo-internal copy (the
+// committed one), or one next to the binary/engine repo.
+//
+// The result is always absolute: the worker runs the sidecar with
+// cmd.Dir = engine repo, so a relative path would resolve inside the engine
+// checkout instead of this repository.
+func resolveSidecar(repo string) string {
+	abs := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			return a
+		}
+		return p
+	}
+	if v := os.Getenv("TELEDRIVE_MUSIC_SIDECAR"); v != "" {
+		return abs(v)
+	}
+	candidates := []string{
+		filepath.Join("internal", "music", "sidecar.py"), // cwd is the repo
+		filepath.Join(repo, "sidecar.py"),
+	}
+	if ex, err := os.Executable(); err == nil {
+		exDir := filepath.Dir(ex)
+		candidates = append(candidates,
+			filepath.Join(exDir, "internal", "music", "sidecar.py"),
+			filepath.Join(exDir, "sidecar.py"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return abs(c)
+		}
+	}
+	// Default: expect the committed path next to the repo.
+	return abs(filepath.Join("internal", "music", "sidecar.py"))
+}

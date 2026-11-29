@@ -30,6 +30,9 @@ type Server struct {
 	mux       *http.ServeMux
 	templates *template.Template
 
+	// music (nil = feature disabled on this instance)
+	musicAPI *MusicAPI
+
 	// Concurrency safety for hot-restore and snapshot operations
 	dbMu       sync.RWMutex
 	snapshotMu sync.Mutex
@@ -39,7 +42,7 @@ type Server struct {
 	unlockedTokens map[string]time.Time
 }
 
-func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManager) (*Server, error) {
+func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManager, opts ...ServerOption) (*Server, error) {
 	tmpl, err := template.ParseFS(contentFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded templates: %w", err)
@@ -55,8 +58,28 @@ func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManag
 		unlockedTokens: make(map[string]time.Time),
 	}
 
+	for _, opt := range opts {
+		opt(s)
+	}
+
 	s.routes()
 	return s, nil
+}
+
+// ServerOption extends Server construction without changing the call
+// signature for features that stay disabled.
+type ServerOption func(*Server)
+
+// WithMusicAPI wires the music pipeline (worker, watcher, store) and its
+// HTTP endpoints. Pass nil to leave the feature off.
+func WithMusicAPI(api *MusicAPI) ServerOption {
+	return func(s *Server) {
+		if api == nil {
+			return
+		}
+		s.musicAPI = api
+		s.musicRoutes()
+	}
 }
 
 func (s *Server) routes() {
@@ -145,6 +168,23 @@ func (s *Server) routes() {
 	}
 	s.mux.HandleFunc("/webdav/", s.webdavAuthMiddleware(wdHandler.ServeHTTP))
 	s.mux.HandleFunc("/webdav", s.webdavAuthMiddleware(wdHandler.ServeHTTP))
+}
+
+// Limiter exposes the shared MTProto safe-mode limiter so background
+// features (music uploads) pace on the same session as uploads and
+// snapshots.
+func (s *Server) Limiter() *telegram.SafeLimiter {
+	return s.limiter
+}
+
+// WithLimiter shares one safe-mode limiter with background workers created
+// before the server (they pace the same MTProto session).
+func WithLimiter(l *telegram.SafeLimiter) ServerOption {
+	return func(s *Server) {
+		if l != nil {
+			s.limiter = l
+		}
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
