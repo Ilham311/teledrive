@@ -22,6 +22,10 @@ type EngineProbe struct {
 	ready  bool
 	why    string
 	active bool
+	// lastLogged dedupes the periodic probe so a permanently missing
+	// interpreter does not write the same line every minute forever. On a
+	// hosted platform that buries real errors under noise.
+	lastLogged string
 }
 
 func NewEngineProbe(cfg Config) *EngineProbe {
@@ -70,8 +74,18 @@ func (p *EngineProbe) probeNow() {
 	p.ready = ready
 	p.why = why
 	p.mu.Unlock()
+	// Log transitions, not ticks: the same "not ready" every 60s is noise.
+	key := "ready"
 	if !ready {
-		slog.Info("music: engine not ready", "why", why)
+		key = why
+	}
+	if key != p.lastLogged {
+		p.lastLogged = key
+		if ready {
+			slog.Info("music: engine ready")
+		} else {
+			slog.Warn("music: engine not ready", "why", why, "retry", "every 60s")
+		}
 	}
 }
 
@@ -184,7 +198,7 @@ func AuditCredentials(engineRepo string) []string {
 
 // The engine reads these from its own env/.env; we only mirror the values
 // for the presence check, never exposing them.
-func wvdFileVal() string  { return envVal("WVD_FILE", "state/cdm/device.wvd") }
+func wvdFileVal() string       { return envVal("WVD_FILE", "state/cdm/device.wvd") }
 func amzCookieFileVal() string { return envVal("AMZ_COOKIE_FILE", "state/amz_cookie.txt") }
 
 func envVal(key, def string) string {

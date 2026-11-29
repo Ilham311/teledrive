@@ -72,10 +72,20 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		}
 	}()
 
-	fmt.Printf("🎵 Music autopilot: on | auto-watch: %v | engine: %s\n", mcfg.AutoWatch, mcfg.EngineRepo)
-	if mcfg.AutoWatch {
-		fmt.Println("   Post a Spotify/Deezer/TIDAL/Apple Music/YouTube Music/SoundCloud link in any chat:")
-		fmt.Println("   it will be downloaded, tagged, encrypted and uploaded to Music/<Artist>/ automatically.")
+	// Report what is actually usable, not what was configured: a banner
+	// claiming the autopilot is on while the probe fails sends an operator
+	// looking in the wrong place.
+	ready, why := probe.Status()
+	if ready {
+		fmt.Printf("🎵 Music autopilot: on | auto-watch: %v | engine: %s\n", mcfg.AutoWatch, mcfg.EngineRepo)
+		if mcfg.AutoWatch {
+			fmt.Println("   Post a Spotify/Deezer/TIDAL/Apple Music/YouTube Music/SoundCloud link in any chat:")
+			fmt.Println("   it will be downloaded, tagged, encrypted and uploaded to Music/<Artist>/ automatically.")
+		}
+	} else {
+		fmt.Printf("⚠️  Music autopilot: engine unavailable — links will be queued but not downloaded.\n")
+		fmt.Printf("   Reason: %s\n", why)
+		fmt.Println("   The dashboard, uploads and streaming are unaffected.")
 	}
 
 	// Exposed to the dashboard through musicAPI on the server; return the
