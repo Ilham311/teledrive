@@ -23,11 +23,11 @@ FROM python:3.12-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ffmpeg: the engine shells out to it for remuxing, loudness and tag work.
-# ca-certificates for the providers, openssh-client to fetch the private engine
-# checkout, tini so signals reach the Go process.
+# ca-certificates for the providers, git plus openssh-client to fetch the
+# private engine checkout at start, tini so signals reach the Go process.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ffmpeg ca-certificates openssh-client tini \
+        ffmpeg ca-certificates git openssh-client tini \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=pydeps /install /usr/local
