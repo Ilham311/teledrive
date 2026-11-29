@@ -24,6 +24,10 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid upload init payload", http.StatusBadRequest)
 		return
 	}
+	if s.tg == nil {
+		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
+		return
+	}
 
 	totalParts := int((body.Size + telegram.PartSize - 1) / telegram.PartSize)
 	if totalParts == 0 {
@@ -46,6 +50,10 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
+	if s.tg == nil {
+		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
+		return
+	}
 	// Parse 10 MB max memory for chunk
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
 		http.Error(w, "parse multipart form error", http.StatusBadRequest)
@@ -124,6 +132,10 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.SessionID == "" {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
+		return
+	}
+	if s.tg == nil {
+		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
 		return
 	}
 

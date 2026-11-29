@@ -94,6 +94,13 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTelegramStatus(w http.ResponseWriter, r *http.Request) {
+	if s.tg == nil {
+		// Server started without Telegram app credentials: the dashboard is
+		// up but nothing is linked, so report that instead of panicking.
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"authorized": false})
+		return
+	}
 	info, err := s.tg.GetAccountInfo(r.Context())
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil || info == nil {

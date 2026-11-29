@@ -151,7 +151,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/system/telegram", s.authMiddleware(s.handleTelegramStatus))
 	s.mux.HandleFunc("POST /api/system/telegram/disconnect", s.authMiddleware(s.handleTelegramDisconnect))
 
-
 	// Root OPTIONS for Windows WebClient discovery
 	s.mux.HandleFunc("OPTIONS /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("DAV", "1, 2")
@@ -327,4 +326,3 @@ func (s *Server) PerformAutomatedSnapshot(ctx context.Context) error {
 		return err
 	})
 }
-

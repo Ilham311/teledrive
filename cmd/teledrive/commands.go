@@ -184,14 +184,18 @@ func runServer(cfg *app.Config) {
 		}
 	}
 
+	// A server without Telegram credentials still serves the dashboard: it is
+	// how an operator links an account (and how a hosted container stays up
+	// instead of crash-looping). Only file transfer needs the MTProto client.
+	var mgr *telegram.ClientManager
 	if appID == 0 || appHash == "" {
-		fmt.Println("Telegram credentials not configured. Please run `teledrive login` first.")
-		return
-	}
-
-	mgr := telegram.NewClientManager(database, appID, appHash, cfg.SecretKey)
-	if cfg.StorageChannelID != 0 {
-		mgr.SetConfiguredChannelID(cfg.StorageChannelID)
+		fmt.Println("⚠️  Telegram credentials not configured — the dashboard will start in read-only mode.")
+		fmt.Println("   Set TELEDRIVE_TG_APP_ID and TELEDRIVE_TG_APP_HASH, then run `teledrive login`.")
+	} else {
+		mgr = telegram.NewClientManager(database, appID, appHash, cfg.SecretKey)
+		if cfg.StorageChannelID != 0 {
+			mgr.SetConfiguredChannelID(cfg.StorageChannelID)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -201,22 +205,27 @@ func runServer(cfg *app.Config) {
 	// chats are downloaded, tagged, encrypted and uploaded 24/7 with no CLI
 	// and no phone app. Listeners must be registered before mgr.Run.
 	limiter := telegram.NewSafeLimiter()
-	musicAPI := setupMusic(ctx, cfg, database, mgr, limiter)
-	if musicAPI != nil {
-		mgr.Watcher().Register("music", musicAPI.Watcher.HandleUpdate)
+	var musicAPI *web.MusicAPI
+	if mgr != nil {
+		musicAPI = setupMusic(ctx, cfg, database, mgr, limiter)
+		if musicAPI != nil {
+			mgr.Watcher().Register("music", musicAPI.Watcher.HandleUpdate)
+		}
 	}
 
 	// Start MTProto client in background
-	go func() {
-		err := mgr.Run(ctx, func(runCtx context.Context) error {
-			_ = mgr.EnsureStorageChannel(runCtx)
-			<-runCtx.Done()
-			return nil
-		})
-		if err != nil && ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "MTProto background runner stopped: %v\n", err)
-		}
-	}()
+	if mgr != nil {
+		go func() {
+			err := mgr.Run(ctx, func(runCtx context.Context) error {
+				_ = mgr.EnsureStorageChannel(runCtx)
+				<-runCtx.Done()
+				return nil
+			})
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "MTProto background runner stopped: %v\n", err)
+			}
+		}()
+	}
 
 	startPort, _ := strconv.Atoi(cfg.Port)
 	if startPort <= 0 {

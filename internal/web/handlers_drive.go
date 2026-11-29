@@ -164,6 +164,10 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFileStream(w http.ResponseWriter, r *http.Request, file *db.File) {
+	if s.tg == nil {
+		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
+		return
+	}
 	docID, _ := strconv.ParseInt(file.TelegramFileID, 10, 64)
 	docHash, _ := strconv.ParseInt(file.TelegramAccessHash, 10, 64)
 
