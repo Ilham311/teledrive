@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -241,7 +242,17 @@ func runServer(cfg *app.Config) {
 		startPort = 8080
 	}
 
-	listener, boundPort, err := web.FindAvailableListener(cfg.Host, startPort, 50)
+	// Under a platform router the port is fixed: binding a different one
+	// leaves the service unreachable while looking healthy.
+	var listener net.Listener
+	var boundPort int
+	var err error
+	if web.PlatformManagedPort(os.Getenv("TELEDRIVE_PORT")) {
+		listener, err = net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.Host, startPort))
+		boundPort = startPort
+	} else {
+		listener, boundPort, err = web.FindAvailableListener(cfg.Host, startPort, 50)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Network error: %v\n", err)
 		return
@@ -292,7 +303,13 @@ func runServer(cfg *app.Config) {
 		fmt.Printf("   > Network: http://%s:%d\n", ip, boundPort)
 	}
 	fmt.Printf("\n🔒 Storage Mode: Telegram MTProto Safe Mode (Primary Account Protected)\n")
-	fmt.Printf("🔑 Default Admin Password: %s\n\n", cfg.AdminPassword)
+	// Never print the password itself: container logs are routinely shared,
+	// archived and visible to anyone with dashboard access to the platform.
+	fmt.Printf("🔑 Admin password: from TELEDRIVE_ADMIN_PASSWORD")
+	if cfg.AdminPassword == "admin123" {
+		fmt.Printf(" (still the built-in default — change it before exposing this instance)")
+	}
+	fmt.Printf("\n\n")
 
 	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "HTTP server error: %v\n", err)

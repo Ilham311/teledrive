@@ -22,13 +22,13 @@ var MusicDomains = []string{
 
 // Config holds the music feature settings (env TELEDRIVE_MUSIC_*).
 type Config struct {
-	Enabled      bool // master switch
-	AutoWatch    bool // enqueue music links seen in Telegram chats
-	AutoChats    []int64 // whitelisted chat peer IDs; empty = all dialogs
-	WorkDir      string // local scratch root (jobs get job-<id>/ subdirs)
-	Python       string
-	EngineRepo   string // Downloader repo the engine imports
-	SidecarPath  string
+	Enabled        bool    // master switch
+	AutoWatch      bool    // enqueue music links seen in Telegram chats
+	AutoChats      []int64 // whitelisted chat peer IDs; empty = all dialogs
+	WorkDir        string  // local scratch root (jobs get job-<id>/ subdirs)
+	Python         string
+	EngineRepo     string // Downloader repo the engine imports
+	SidecarPath    string
 	SidecarTimeout time.Duration
 	// SecretKey is the instance's zero-knowledge master key (app.Config).
 	// Set by the server when wiring the worker; never from env.
@@ -65,14 +65,15 @@ func loadConfig() Config {
 		}
 	}
 
+	sidecar := resolveSidecar(repo)
 	return Config{
-		Enabled:        envMusic("TELEDRIVE_MUSIC_ENABLED", "1") != "0",
+		Enabled:        envMusic("TELEDRIVE_MUSIC_ENABLED", "1") != "0" && fileExists(sidecar),
 		AutoWatch:      envMusic("TELEDRIVE_MUSIC_AUTOWATCH", "1") != "0",
 		AutoChats:      chats,
 		WorkDir:        workDir,
 		Python:         python,
 		EngineRepo:     repo,
-		SidecarPath:    resolveSidecar(repo),
+		SidecarPath:    sidecar,
 		SidecarTimeout: timeout,
 	}
 }
@@ -110,11 +111,27 @@ func resolveSidecar(repo string) string {
 			filepath.Join(exDir, "internal", "music", "sidecar.py"),
 			filepath.Join(exDir, "sidecar.py"))
 	}
+	// Paths relative to the working directory are resolved against whatever
+	// cwd the process happens to have: in a container it is /data, which is on
+	// a persistent volume, so a stale absolute path must never win.
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(wd, "internal", "music", "sidecar.py"))
+	}
 	for _, c := range candidates {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() {
 			return abs(c)
 		}
 	}
-	// Default: expect the committed path next to the repo.
+	// Not found anywhere. Report the binary-relative path, which is the
+	// conventional install location and tells an operator where to copy it.
+	if ex, err := os.Executable(); err == nil {
+		return abs(filepath.Join(filepath.Dir(ex), "internal", "music", "sidecar.py"))
+	}
 	return abs(filepath.Join("internal", "music", "sidecar.py"))
+}
+
+// fileExists reports whether path names a readable regular file.
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
