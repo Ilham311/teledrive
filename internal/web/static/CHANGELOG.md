@@ -17,7 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Architecture Decision Record (ADR 0018): Python engine sidecar driven by the Go server.
 - **Fan-out update watcher** (`internal/telegram/watch.go`): the MTProto update handler now dispatches to named listeners; with none registered it is a no-op, preserving previous behaviour.
 
+### Added
+- **Browser-side Telegram linking**: a "Link Telegram" wizard in the dashboard signs in with phone number, verification code and 2FA password (`/api/login/send_code`, `/sign_in`, `/password`, `/status`, all behind the admin session). A hosted instance can now be paired without a terminal; the process restarts itself on success.
+
 ### Fixed
+- A server without Telegram credentials no longer exits at start-up; it serves the dashboard in setup mode, and MTProto-only endpoints answer 503 instead of panicking.
 - `internal/music` job rows now persist and return cloud track IDs correctly, and the queue table migrates in place on existing databases.
 
 ---
