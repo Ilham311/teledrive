@@ -1,0 +1,24 @@
+# Vendored copy of the engine's requirements.txt (public dependency pins, no secrets).
+# Copied rather than pulled at build time because the engine repo is private.
+# Refresh when the engine adds a dependency.
+# ---------------------------------------------------------------------------
+# Dependensi wajib
+# ---------------------------------------------------------------------------
+pyrogram==2.0.106          # framework MTProto (Client, handler, album, dll)
+tgcrypto==1.2.5            # akselerasi enkripsi Pyrogram (butuh gcc saat build)
+httpx==0.28.1              # HTTP client async untuk semua provider + streaming
+
+# ---------------------------------------------------------------------------
+# Opsional tapi sangat disarankan (bot tetap jalan tanpa ini)
+# ---------------------------------------------------------------------------
+Pillow==10.4.0             # normalisasi gambar -> JPEG agar tidak ditolak Telegram
+python-dotenv==1.0.1       # baca konfigurasi dari berkas .env
+hachoir==3.3.0             # metadata media saat ffprobe tidak tersedia
+pycryptodome==3.23.0       # dekripsi audio TIDAL terenkripsi (lihat tidal_decrypt.py)
+pywidevine==1.9.0          # CDM Widevine L3 -> content key FLAC Amazon (butuh WVD_FILE .wvd)
+mutagen==1.48.0            # tulis tag audio (FLAC/MP3/M4A/Ogg/WAV) tanpa subprocess ffmpeg
+
+# ---------------------------------------------------------------------------
+# Opsional: hanya untuk Linux/macOS, mempercepat event loop asyncio
+# ---------------------------------------------------------------------------
+uvloop==0.21.0; sys_platform != "win32"
