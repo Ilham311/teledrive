@@ -21,6 +21,14 @@ type ClientManager struct {
 	storage   *EncryptedSessionStorage
 	watcher   *Watcher
 
+	// runMu guards the single event loop this manager is allowed to own.
+	// gotd rejects a second Client.Run on the same client by closing it, so
+	// a second caller must borrow the live session instead.
+	runMu   sync.Mutex
+	running bool
+	closed  bool
+	readyCh chan struct{}
+
 	mu                  sync.Mutex
 	channelID           int64
 	accessHash          int64
@@ -81,9 +89,52 @@ func (m *ClientManager) API() *tg.Client {
 	return m.api
 }
 
-// Run executes the client event loop until ctx is canceled.
+// Run executes f against the account.
+//
+// Exactly one caller owns the gotd event loop (the background runner, or the
+// first caller when none exists yet). Everyone else borrows that session:
+// starting a second Client.Run closes the client, which silently kills the
+// linked account until the process restarts.
 func (m *ClientManager) Run(ctx context.Context, f func(ctx context.Context) error) error {
-	return m.client.Run(ctx, f)
+	m.runMu.Lock()
+	if m.running {
+		ready := m.readyCh
+		m.runMu.Unlock()
+		// Wait for the loop to be live before touching the API; before that
+		// the session is not authorized and calls would fail confusingly.
+		select {
+		case <-ready:
+			return f(ctx)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if m.closed {
+		m.runMu.Unlock()
+		return fmt.Errorf("telegram client is closed; restart to reconnect")
+	}
+	m.running = true
+	m.readyCh = make(chan struct{})
+	ready := m.readyCh
+	m.runMu.Unlock()
+
+	closeOnce := sync.OnceFunc(func() { close(ready) })
+	err := m.client.Run(ctx, func(runCtx context.Context) error {
+		closeOnce()
+		return f(runCtx)
+	})
+	closeOnce()
+
+	m.runMu.Lock()
+	m.running = false
+	if ctx.Err() == nil {
+		// The loop ended on its own: the session is gone and gotd will not
+		// run this client again. Record it so callers get a clear error
+		// instead of a hang.
+		m.closed = true
+	}
+	m.runMu.Unlock()
+	return err
 }
 
 // SetStorageChannel caches the active storage channel credentials.
