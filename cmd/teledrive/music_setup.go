@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"time"
 
 	"teledrive/internal/app"
@@ -18,18 +19,18 @@ import (
 // entry point: no extra CLI command, no phone app). It returns nil when the
 // feature is disabled, leaving the rest of the server untouched.
 func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
-	mgr *telegram.ClientManager, limiter *telegram.SafeLimiter) *web.MusicAPI {
+	mgr *telegram.ClientManager, limiter *telegram.SafeLimiter) (*music.Worker, *music.Watcher) {
 
 	mcfg := music.LoadConfig()
 	if !mcfg.Enabled {
-		slog.Info("music: disabled (TELEDRIVE_MUSIC_ENABLED=0)")
-		return nil
+		slog.Info("music: disabled (no sidecar or TELEDRIVE_MUSIC_ENABLED=0)", "sidecar", mcfg.SidecarPath)
+		return nil, nil
 	}
 	mcfg.SecretKey = cfg.SecretKey
 
 	if err := music.EnsureSchema(database); err != nil {
 		fmt.Fprintf(os.Stderr, "music: cannot create job table: %v\n", err)
-		return nil
+		return nil, nil
 	}
 	store := music.NewStore(database)
 
@@ -77,14 +78,44 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		fmt.Println("   it will be downloaded, tagged, encrypted and uploaded to Music/<Artist>/ automatically.")
 	}
 
+	// Exposed to the dashboard through musicAPI on the server; return the
+	// pieces the server needs so a client created after login can attach.
+	return worker, watcher
+}
+
+// MusicAPIFor builds the HTTP surface for an already-created music pipeline.
+// Kept separate so the server can expose it even when the client that was
+// passed to setupMusic is later replaced by one created after login.
+func MusicAPIFor(worker *music.Worker, watcher *music.Watcher, database *db.DB, engineRepo string) *web.MusicAPI {
+	if worker == nil || watcher == nil {
+		return nil
+	}
+	probe := music.NewEngineProbe(music.LoadConfig())
 	return web.NewMusicAPI(
 		worker,
 		watcher,
-		store,
+		music.NewStore(database),
 		func() bool { return true },
 		probe.Status,
-		func() []string { return music.AuditCredentials(mcfg.EngineRepo) },
+		func() []string { return music.AuditCredentials(engineRepo) },
 	)
+}
+
+// resolveAppCredentials reads the Telegram app id/hash from the environment,
+// falling back to the values the login wizard stored in the database.
+func resolveAppCredentials(cfg *app.Config, database *db.DB) (int, string) {
+	appID, appHash := cfg.TelegramAppID, cfg.TelegramAppHash
+	if appID == 0 {
+		if stored, err := database.GetSetting("telegram_app_id"); err == nil && stored != "" {
+			appID, _ = strconv.Atoi(stored)
+		}
+	}
+	if appHash == "" {
+		if stored, err := database.GetSetting("telegram_app_hash"); err == nil {
+			appHash = stored
+		}
+	}
+	return appID, appHash
 }
 
 // hasStoredSession reports whether an MTProto session is already linked, so

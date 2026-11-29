@@ -107,7 +107,6 @@ func TestClientManager_DisconnectAndAccountInfo(t *testing.T) {
 	}
 }
 
-
 func TestNormalizePhone(t *testing.T) {
 	good := map[string]string{
 		"+628123456789":     "+628123456789",

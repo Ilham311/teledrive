@@ -15,19 +15,19 @@ import (
 )
 
 func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
-	if s.tg == nil {
+	if s.tg() == nil {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode([]telegram.SnapshotInfo{})
 		return
 	}
 
 	var snapshots []telegram.SnapshotInfo
-	err := s.tg.Run(r.Context(), func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	err := s.tg().Run(r.Context(), func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
 		var err error
-		snapshots, err = s.tg.ListSnapshots(runCtx)
+		snapshots, err = s.tg().ListSnapshots(runCtx)
 		return err
 	})
 
@@ -56,18 +56,18 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.Remove(gzPath)
 
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram MTProto client is not configured", http.StatusBadRequest)
 		return
 	}
 
 	var msgID int
-	err = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	err = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
 		var err error
-		msgID, err = s.tg.UploadSnapshot(runCtx, gzPath, s.limiter)
+		msgID, err = s.tg().UploadSnapshot(runCtx, gzPath, s.limiter)
 		return err
 	})
 
@@ -92,7 +92,7 @@ func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram MTProto client is not configured", http.StatusBadRequest)
 		return
 	}
@@ -108,11 +108,11 @@ func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.Close()
 	}
 
-	err = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	err = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
-		return s.tg.RestoreSnapshotByID(runCtx, msgID, s.cfg.DBPath)
+		return s.tg().RestoreSnapshotByID(runCtx, msgID, s.cfg.DBPath)
 	})
 
 	// Reopen database connection
@@ -143,7 +143,7 @@ func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram MTProto client is not configured", http.StatusBadRequest)
 		return
 	}
@@ -151,11 +151,11 @@ func (s *Server) handleDownloadSnapshot(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"teledrive-snapshot-%d.db.gz\"", msgID))
 
-	err = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	err = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
-		return s.tg.DownloadSnapshotByID(runCtx, msgID, w)
+		return s.tg().DownloadSnapshotByID(runCtx, msgID, w)
 	})
 
 	if err != nil {
@@ -172,16 +172,16 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram MTProto client is not configured", http.StatusBadRequest)
 		return
 	}
 
-	err = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	err = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
-		return s.tg.DeleteSnapshotByID(runCtx, msgID)
+		return s.tg().DeleteSnapshotByID(runCtx, msgID)
 	})
 
 	if err != nil {

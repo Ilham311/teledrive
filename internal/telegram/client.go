@@ -186,5 +186,3 @@ func (m *ClientManager) Disconnect(ctx context.Context) error {
 	m.accessHash = 0
 	return nil
 }
-
-

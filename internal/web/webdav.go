@@ -244,10 +244,10 @@ type vfsDirFile struct {
 	readPos     int
 }
 
-func (d *vfsDirFile) Close() error { return nil }
-func (d *vfsDirFile) Stat() (os.FileInfo, error) { return d.info, nil }
-func (d *vfsDirFile) Write(p []byte) (int, error) { return 0, os.ErrPermission }
-func (d *vfsDirFile) Read(p []byte) (int, error) { return 0, io.EOF }
+func (d *vfsDirFile) Close() error                                 { return nil }
+func (d *vfsDirFile) Stat() (os.FileInfo, error)                   { return d.info, nil }
+func (d *vfsDirFile) Write(p []byte) (int, error)                  { return 0, os.ErrPermission }
+func (d *vfsDirFile) Read(p []byte) (int, error)                   { return 0, io.EOF }
 func (d *vfsDirFile) Seek(offset int64, whence int) (int64, error) { return 0, os.ErrInvalid }
 
 func (d *vfsDirFile) Readdir(count int) ([]os.FileInfo, error) {
@@ -310,7 +310,7 @@ type vfsFileReader struct {
 	offset int64
 }
 
-func (r *vfsFileReader) Close() error { return nil }
+func (r *vfsFileReader) Close() error                { return nil }
 func (r *vfsFileReader) Write(p []byte) (int, error) { return 0, os.ErrPermission }
 func (r *vfsFileReader) Readdir(count int) ([]os.FileInfo, error) {
 	return nil, errors.New("not a directory")
@@ -365,11 +365,11 @@ func (r *vfsFileReader) Read(p []byte) (int, error) {
 
 	if r.file.IsEncrypted == 1 {
 		key, iv := crypto.DeriveFileStreamKeyAndIV(r.fs.server.cfg.SecretKey, r.file.ID)
-		dErr = r.fs.server.tg.DownloadRange(r.ctx, docID, docHash, r.offset, end, &buf, r.fs.server.limiter, func(data []byte, off int64) ([]byte, error) {
+		dErr = r.fs.server.tg().DownloadRange(r.ctx, docID, docHash, r.offset, end, &buf, r.fs.server.limiter, func(data []byte, off int64) ([]byte, error) {
 			return crypto.TransformBytes(data, key, iv, off)
 		})
 	} else {
-		dErr = r.fs.server.tg.DownloadRange(r.ctx, docID, docHash, r.offset, end, &buf, r.fs.server.limiter)
+		dErr = r.fs.server.tg().DownloadRange(r.ctx, docID, docHash, r.offset, end, &buf, r.fs.server.limiter)
 	}
 
 	if dErr != nil {
@@ -429,7 +429,7 @@ func (w *vfsFileWriter) Close() error {
 	_, _ = w.tempFile.Seek(0, io.SeekStart)
 
 	// If telegram client is not active (e.g. during offline testing), record empty mock file
-	if w.fs.server.tg == nil {
+	if w.fs.server.tg() == nil {
 		_, err = w.fs.server.db.CreateFile(w.parentFolderID, w.name, size, "application/octet-stream", 0, "mock_0", "mock_0", "")
 		return err
 	}
@@ -447,12 +447,12 @@ func (w *vfsFileWriter) Close() error {
 	}
 
 	ctx := context.Background()
-	return w.fs.server.tg.Run(ctx, func(runCtx context.Context) error {
-		if err := w.fs.server.tg.EnsureStorageChannel(runCtx); err != nil {
+	return w.fs.server.tg().Run(ctx, func(runCtx context.Context) error {
+		if err := w.fs.server.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
 
-		msgID, docID, accessHash, shaHex, uErr := w.fs.server.tg.UploadFromReader(runCtx, encReader, size, w.name, mimeType, w.fs.server.limiter, nil)
+		msgID, docID, accessHash, shaHex, uErr := w.fs.server.tg().UploadFromReader(runCtx, encReader, size, w.name, mimeType, w.fs.server.limiter, nil)
 		if uErr != nil {
 			return uErr
 		}

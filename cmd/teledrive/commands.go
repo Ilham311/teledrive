@@ -18,6 +18,7 @@ import (
 	"teledrive/internal/app"
 	"teledrive/internal/crypto"
 	"teledrive/internal/db"
+	"teledrive/internal/music"
 	"teledrive/internal/telegram"
 	"teledrive/internal/update"
 	"teledrive/internal/web"
@@ -185,46 +186,35 @@ func runServer(cfg *app.Config) {
 		}
 	}
 
-	// A server without Telegram credentials still serves the dashboard: it is
-	// how an operator links an account (and how a hosted container stays up
-	// instead of crash-looping). Only file transfer needs the MTProto client.
-	var mgr *telegram.ClientManager
-	linked := appID != 0 && appHash != "" && hasStoredSession(database)
-	if appID == 0 || appHash == "" || !linked {
-		if appID == 0 || appHash == "" {
-			fmt.Println("⚠️  Telegram credentials not configured — starting in setup mode.")
-		} else {
-			fmt.Println("⚠️  No Telegram account linked yet — starting in setup mode.")
-		}
-		fmt.Println("   Open the dashboard and use \"Link Telegram\" to sign in with a phone number, code and 2FA password.")
-	}
-	if appID != 0 && appHash != "" {
-		// Build the client whenever credentials exist: after the wizard links
-		// an account it restarts the process, and this is what picks the new
-		// session up. Before linking, requests simply report "not linked".
-		mgr = telegram.NewClientManager(database, appID, appHash, cfg.SecretKey)
-		if cfg.StorageChannelID != 0 {
-			mgr.SetConfiguredChannelID(cfg.StorageChannelID)
-		}
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Music autopilot: once a Telegram account is linked, links seen in
-	// chats are downloaded, tagged, encrypted and uploaded 24/7 with no CLI
-	// and no phone app. Listeners must be registered before mgr.Run.
 	limiter := telegram.NewSafeLimiter()
-	var musicAPI *web.MusicAPI
-	if mgr != nil {
-		musicAPI = setupMusic(ctx, cfg, database, mgr, limiter)
-		if musicAPI != nil {
-			mgr.Watcher().Register("music", musicAPI.Watcher.HandleUpdate)
-		}
-	}
 
-	// Start MTProto client in background
-	if mgr != nil {
+	// startClient builds the MTProto client and runs it in the background.
+	// Called before the dashboard starts (when a session already exists) and
+	// again after a browser login, which is why it is a function rather than
+	// straight-line code: restarting the process instead would race the old
+	// process for the platform's single fixed port.
+	var musicWorker *music.Worker
+	var musicWatcher *music.Watcher
+	startClient := func(ctx context.Context) *telegram.ClientManager {
+		appID, appHash := resolveAppCredentials(cfg, database)
+		if appID == 0 || appHash == "" {
+			return nil
+		}
+		mgr := telegram.NewClientManager(database, appID, appHash, cfg.SecretKey)
+		if cfg.StorageChannelID != 0 {
+			mgr.SetConfiguredChannelID(cfg.StorageChannelID)
+		}
+		// Music autopilot: links seen in chats are downloaded, tagged,
+		// encrypted and uploaded 24/7 with no CLI and no phone app.
+		if musicWorker == nil {
+			musicWorker, musicWatcher = setupMusic(ctx, cfg, database, mgr, limiter)
+		}
+		if musicWatcher != nil {
+			mgr.Watcher().Register("music", musicWatcher.HandleUpdate)
+		}
 		go func() {
 			err := mgr.Run(ctx, func(runCtx context.Context) error {
 				_ = mgr.EnsureStorageChannel(runCtx)
@@ -235,6 +225,22 @@ func runServer(cfg *app.Config) {
 				fmt.Fprintf(os.Stderr, "MTProto background runner stopped: %v\n", err)
 			}
 		}()
+		return mgr
+	}
+
+	// A server without Telegram credentials still serves the dashboard: it is
+	// how an operator links an account, and it keeps a hosted container up
+	// instead of crash-looping. Only file transfer needs the MTProto client.
+	var mgr *telegram.ClientManager
+	if !hasStoredSession(database) {
+		if id, hash := resolveAppCredentials(cfg, database); id == 0 || hash == "" {
+			fmt.Println("⚠️  Telegram credentials not configured — starting in setup mode.")
+		} else {
+			fmt.Println("⚠️  No Telegram account linked yet — starting in setup mode.")
+		}
+		fmt.Println("   Open the dashboard and use \"Link Telegram\" to sign in with a phone number, code and 2FA password.")
+	} else {
+		mgr = startClient(ctx)
 	}
 
 	startPort, _ := strconv.Atoi(cfg.Port)
@@ -265,8 +271,15 @@ func runServer(cfg *app.Config) {
 	cfg.Port = strconv.Itoa(boundPort)
 
 	wizard := telegram.NewLoginWizard(database, cfg.SecretKey)
-	opts := []web.ServerOption{web.WithLimiter(limiter), web.WithLoginWizard(wizard)}
-	if musicAPI != nil {
+	wizard.SetManagerProvider(func(ctx context.Context) *telegram.ClientManager {
+		return startClient(ctx)
+	})
+	opts := []web.ServerOption{
+		web.WithLimiter(limiter),
+		web.WithLoginWizard(wizard),
+		web.WithRuntimeTelegram(startClient),
+	}
+	if musicAPI := MusicAPIFor(musicWorker, musicWatcher, database, music.LoadConfig().EngineRepo); musicAPI != nil {
 		opts = append(opts, web.WithMusicAPI(musicAPI))
 	}
 	srv, err := web.NewServer(cfg, database, mgr, opts...)

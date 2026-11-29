@@ -20,7 +20,6 @@ import (
 	"teledrive/internal/telegram"
 )
 
-
 func TestWebServer_AuthAndFolderAPI(t *testing.T) {
 	tempDir := t.TempDir()
 	dbPath := filepath.Join(tempDir, "test.db")
@@ -725,9 +724,3 @@ func TestTelegramSessionStatusAndDisconnect(t *testing.T) {
 		t.Fatalf("Expected success to be true, got %v", disconnectRes["success"])
 	}
 }
-
-
-
-
-
-

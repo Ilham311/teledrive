@@ -94,14 +94,14 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTelegramStatus(w http.ResponseWriter, r *http.Request) {
-	if s.tg == nil {
+	if s.tg() == nil {
 		// Server started without Telegram app credentials: the dashboard is
 		// up but nothing is linked, so report that instead of panicking.
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"authorized": false})
 		return
 	}
-	info, err := s.tg.GetAccountInfo(r.Context())
+	info, err := s.tg().GetAccountInfo(r.Context())
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil || info == nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -113,7 +113,7 @@ func (s *Server) handleTelegramStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTelegramDisconnect(w http.ResponseWriter, r *http.Request) {
-	if err := s.tg.Disconnect(r.Context()); err != nil {
+	if err := s.tg().Disconnect(r.Context()); err != nil {
 		http.Error(w, "Failed to disconnect Telegram: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -123,4 +123,3 @@ func (s *Server) handleTelegramDisconnect(w http.ResponseWriter, r *http.Request
 		"message": "Telegram account disconnected successfully",
 	})
 }
-

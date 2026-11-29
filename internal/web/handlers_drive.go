@@ -164,7 +164,7 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveFileStream(w http.ResponseWriter, r *http.Request, file *db.File) {
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
 		return
 	}
@@ -188,11 +188,11 @@ func (s *Server) serveFileStream(w http.ResponseWriter, r *http.Request, file *d
 
 		if file.IsEncrypted == 1 {
 			key, iv := crypto.DeriveFileStreamKeyAndIV(s.cfg.SecretKey, file.ID)
-			_ = s.tg.DownloadRange(r.Context(), docID, docHash, start, end, w, s.limiter, func(data []byte, offset int64) ([]byte, error) {
+			_ = s.tg().DownloadRange(r.Context(), docID, docHash, start, end, w, s.limiter, func(data []byte, offset int64) ([]byte, error) {
 				return crypto.TransformBytes(data, key, iv, offset)
 			})
 		} else {
-			_ = s.tg.DownloadRange(r.Context(), docID, docHash, start, end, w, s.limiter)
+			_ = s.tg().DownloadRange(r.Context(), docID, docHash, start, end, w, s.limiter)
 		}
 		return
 	}
@@ -203,9 +203,9 @@ func (s *Server) serveFileStream(w http.ResponseWriter, r *http.Request, file *d
 	if file.IsEncrypted == 1 {
 		key, iv := crypto.DeriveFileStreamKeyAndIV(s.cfg.SecretKey, file.ID)
 		dw, _ := crypto.DecryptStreamWriter(w, key, iv, 0)
-		_ = s.tg.DownloadFull(r.Context(), docID, docHash, dw)
+		_ = s.tg().DownloadFull(r.Context(), docID, docHash, dw)
 	} else {
-		_ = s.tg.DownloadFull(r.Context(), docID, docHash, w)
+		_ = s.tg().DownloadFull(r.Context(), docID, docHash, w)
 	}
 }
 
@@ -220,9 +220,9 @@ func (s *Server) serveFileDownload(w http.ResponseWriter, r *http.Request, file 
 	if file.IsEncrypted == 1 {
 		key, iv := crypto.DeriveFileStreamKeyAndIV(s.cfg.SecretKey, file.ID)
 		dw, _ := crypto.DecryptStreamWriter(w, key, iv, 0)
-		_ = s.tg.DownloadFull(r.Context(), docID, docHash, dw)
+		_ = s.tg().DownloadFull(r.Context(), docID, docHash, dw)
 	} else {
-		_ = s.tg.DownloadFull(r.Context(), docID, docHash, w)
+		_ = s.tg().DownloadFull(r.Context(), docID, docHash, w)
 	}
 }
 
@@ -258,4 +258,3 @@ func (s *Server) handleBatchMove(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 }
-

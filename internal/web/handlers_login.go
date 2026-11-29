@@ -1,12 +1,11 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"teledrive/internal/telegram"
-	"teledrive/internal/update"
 )
 
 // loginRoutes exposes the browser login wizard. These endpoints are behind
@@ -24,11 +23,10 @@ func (s *Server) handleLoginStatus(w http.ResponseWriter, r *http.Request) {
 	state, phone, errText := s.wizard.State()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"state":         state,
-		"phone":         phone,
-		"error":         errText,
-		"linked":        s.tg != nil,
-		"needs_restart": state == telegram.LoginStateAuthorized,
+		"state":  state,
+		"phone":  phone,
+		"error":  errText,
+		"linked": s.tg() != nil,
 	})
 }
 
@@ -63,10 +61,10 @@ func (s *Server) handleLoginSignIn(w http.ResponseWriter, r *http.Request) {
 		writeLoginResult(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeLoginResult(w, http.StatusOK, map[string]any{"state": state, "needs_restart": state == telegram.LoginStateAuthorized})
 	if state == telegram.LoginStateAuthorized {
-		s.restartSoon()
+		s.activateAfterLogin(r.Context())
 	}
+	writeLoginResult(w, http.StatusOK, map[string]any{"state": state})
 }
 
 func (s *Server) handleLoginPassword(w http.ResponseWriter, r *http.Request) {
@@ -82,19 +80,27 @@ func (s *Server) handleLoginPassword(w http.ResponseWriter, r *http.Request) {
 		writeLoginResult(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeLoginResult(w, http.StatusOK, map[string]any{"state": state, "needs_restart": true})
-	s.restartSoon()
+	if state == telegram.LoginStateAuthorized {
+		s.activateAfterLogin(r.Context())
+	}
+	writeLoginResult(w, http.StatusOK, map[string]any{"state": state})
 }
 
-// restartSoon replaces the process so the MTProto client starts with the new
-// session. RestartServer re-executes the binary with the same arguments and
-// environment, so a hosted instance comes back linked.
-func (s *Server) restartSoon() {
-	go func() {
-		// Let the HTTP response flush before the process is replaced.
-		time.Sleep(time.Second)
-		_ = update.RestartServer()
-	}()
+// activateAfterLogin brings the MTProto client up inside this process.
+//
+// It must not restart the process: the replacement would race the old one for
+// the listening port (the platform forwards to one fixed port, so the loser
+// exits with "address already in use") and the dashboard would drop exactly
+// when the operator expects to land in it.
+func (s *Server) activateAfterLogin(ctx context.Context) {
+	if s.onTelegramLinked == nil {
+		return
+	}
+	mgr := s.onTelegramLinked(ctx)
+	if mgr == nil {
+		return
+	}
+	s.SetTelegram(mgr)
 }
 
 func writeLoginResult(w http.ResponseWriter, status int, payload map[string]any) {

@@ -24,7 +24,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid upload init payload", http.StatusBadRequest)
 		return
 	}
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
 		return
 	}
@@ -50,7 +50,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.tg.UploadPart(ctx, session.TelegramFileID, currentPartIndex, session.TotalParts, encSlice, s.limiter); err != nil {
+		if err := s.tg().UploadPart(ctx, session.TelegramFileID, currentPartIndex, session.TotalParts, encSlice, s.limiter); err != nil {
 			http.Error(w, fmt.Sprintf("upload MTProto part %d: %v", currentPartIndex, err), http.StatusInternalServerError)
 			return
 		}
@@ -134,7 +134,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
 	}
-	if s.tg == nil {
+	if s.tg() == nil {
 		http.Error(w, "Telegram is not linked yet", http.StatusServiceUnavailable)
 		return
 	}
@@ -146,7 +146,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	msgID, docID, accessHash, err := s.tg.CompleteUpload(ctx, session.TelegramFileID, session.TotalParts, session.Name, session.MimeType)
+	msgID, docID, accessHash, err := s.tg().CompleteUpload(ctx, session.TelegramFileID, session.TotalParts, session.Name, session.MimeType)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("finalize upload on Telegram: %v", err), http.StatusInternalServerError)
 		return

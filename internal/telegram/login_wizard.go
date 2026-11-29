@@ -45,6 +45,8 @@ type LoginWizard struct {
 	storage   *EncryptedSessionStorage
 
 	mu        sync.Mutex
+	manager   *ClientManager
+	provider  func(context.Context) *ClientManager
 	state     string
 	phone     string
 	codeHash  string
@@ -63,6 +65,22 @@ func NewLoginWizard(database *db.DB, secretKey string) *LoginWizard {
 		storage:   NewEncryptedSessionStorage(database, secretKey),
 		state:     LoginStateIdle,
 	}
+}
+
+// SetManagerProvider installs a factory used to bring a client up after a
+// successful login. It is a provider, not a fixed value, because the client
+// does not exist yet when the wizard is constructed.
+func (w *LoginWizard) SetManagerProvider(fn func(context.Context) *ClientManager) {
+	w.provider = fn
+}
+
+// SetManager gives the wizard the process's client manager, so a successful
+// login can bind the storage channel in the same session instead of relying
+// on the restarted process to create it.
+func (w *LoginWizard) SetManager(m *ClientManager) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.manager = m
 }
 
 // State reports the current step and the last error, retiring a stale attempt.
@@ -204,8 +222,31 @@ func (w *LoginWizard) SignIn(ctx context.Context, code string) (string, error) {
 		w.setState(LoginStatePasswordNeeded)
 		return LoginStatePasswordNeeded, nil
 	}
+	w.bindStorageChannel(ctx)
 	w.setState(LoginStateAuthorized)
 	return LoginStateAuthorized, nil
+}
+
+// bindStorageChannel runs the normal channel onboarding inside the session
+// that just signed in: the restarted process starts with a client but no
+// channel binding, and an unbound channel means uploads queue forever.
+func (w *LoginWizard) bindStorageChannel(ctx context.Context) {
+	w.mu.Lock()
+	mgr, provider := w.manager, w.provider
+	w.mu.Unlock()
+	if mgr == nil && provider != nil {
+		mgr = provider(ctx)
+		w.SetManager(mgr)
+	}
+	if mgr == nil {
+		return
+	}
+	if err := mgr.Run(ctx, func(runCtx context.Context) error {
+		return mgr.EnsureStorageChannel(runCtx)
+	}); err != nil {
+		// Not fatal: the account is linked, and the server retries on start.
+		fmt.Printf("login: storage channel not bound yet: %v\n", err)
+	}
 }
 
 // SubmitPassword completes a 2FA-protected login.
@@ -229,6 +270,7 @@ func (w *LoginWizard) SubmitPassword(ctx context.Context, password string) (stri
 	if runErr != nil {
 		return "", w.fail(fmt.Errorf("2FA password rejected: %s", readableAuthError(runErr)))
 	}
+	w.bindStorageChannel(ctx)
 	w.setState(LoginStateAuthorized)
 	return LoginStateAuthorized, nil
 }

@@ -91,7 +91,6 @@ func (m *ClientManager) AuthenticateInteractive(ctx context.Context, reader *buf
 	return m.OnboardStorageChannelInteractive(ctx, reader, destDBPath)
 }
 
-
 // EnsureStorageChannel verifies, discovers, or creates the private Storage Channel "TeleDrive Vault".
 func (m *ClientManager) EnsureStorageChannel(ctx context.Context) error {
 	storedID, err := m.db.GetSetting("storage_channel_id")

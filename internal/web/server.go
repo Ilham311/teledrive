@@ -23,18 +23,29 @@ import (
 var contentFS embed.FS
 
 type Server struct {
-	cfg       *app.Config
-	db        *db.DB
-	tg        *telegram.ClientManager
-	limiter   *telegram.SafeLimiter
-	mux       *http.ServeMux
-	templates *template.Template
+	cfg     *app.Config
+	db      *db.DB
+	limiter *telegram.SafeLimiter
+
+	// tg is swapped at runtime by the login wizard: the server starts without
+	// a client and gains one once an account is linked. Always read it
+	// through tg(), never directly.
+	tgMu  sync.RWMutex
+	tgMgr *telegram.ClientManager
+	// onTelegramReady is called once a client is installed at runtime, so
+	// features created before login (music) can attach their listeners.
+	onTelegramReady []func(*telegram.ClientManager)
+	mux             *http.ServeMux
+	templates       *template.Template
 
 	// music (nil = feature disabled on this instance)
 	musicAPI *MusicAPI
 
 	// wizard drives browser-side Telegram linking (nil = not available)
 	wizard *telegram.LoginWizard
+	// onTelegramLinked builds and starts a client once an account is linked
+	// at runtime; nil means the instance was created without credentials.
+	onTelegramLinked func(context.Context) *telegram.ClientManager
 
 	// Concurrency safety for hot-restore and snapshot operations
 	dbMu       sync.RWMutex
@@ -54,7 +65,7 @@ func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManag
 	s := &Server{
 		cfg:            cfg,
 		db:             database,
-		tg:             tgManager,
+		tgMgr:          tgManager,
 		limiter:        telegram.NewSafeLimiter(),
 		mux:            http.NewServeMux(),
 		templates:      tmpl,
@@ -172,6 +183,40 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/webdav", s.webdavAuthMiddleware(wdHandler.ServeHTTP))
 }
 
+// tg returns the current client manager, or nil before an account is linked.
+func (s *Server) tg() *telegram.ClientManager {
+	s.tgMu.RLock()
+	defer s.tgMu.RUnlock()
+	return s.tgMgr
+}
+
+// SetTelegram installs a client at runtime (after a browser login) and runs
+// the hooks features registered before login needed a client to attach to.
+func (s *Server) SetTelegram(m *telegram.ClientManager) {
+	s.tgMu.Lock()
+	if s.tgMgr == m {
+		s.tgMu.Unlock()
+		return
+	}
+	s.tgMgr = m
+	hooks := append([]func(*telegram.ClientManager){}, s.onTelegramReady...)
+	s.tgMu.Unlock()
+
+	for _, h := range hooks {
+		h(m)
+	}
+}
+
+// OnTelegramReady registers a hook to run when a client is installed later.
+func (s *Server) OnTelegramReady(fn func(*telegram.ClientManager)) {
+	if fn == nil {
+		return
+	}
+	s.tgMu.Lock()
+	defer s.tgMu.Unlock()
+	s.onTelegramReady = append(s.onTelegramReady, fn)
+}
+
 // Limiter exposes the shared MTProto safe-mode limiter so background
 // features (music uploads) pace on the same session as uploads and
 // snapshots.
@@ -188,6 +233,14 @@ func WithLoginWizard(w *telegram.LoginWizard) ServerOption {
 		}
 		s.wizard = w
 		s.loginRoutes()
+	}
+}
+
+// WithRuntimeTelegram lets the server bring up its MTProto client after a
+// browser login, without restarting the process.
+func WithRuntimeTelegram(build func(context.Context) *telegram.ClientManager) ServerOption {
+	return func(s *Server) {
+		s.onTelegramLinked = build
 	}
 }
 
@@ -303,7 +356,7 @@ func (s *Server) StartPeriodicBackup(ctx context.Context) {
 				ticker.Stop()
 				return
 			case <-ticker.C:
-				if s.tg == nil {
+				if s.tg() == nil {
 					continue
 				}
 				if err := s.PerformAutomatedSnapshot(ctx); err != nil {
@@ -318,7 +371,7 @@ func (s *Server) StartPeriodicBackup(ctx context.Context) {
 
 // PerformAutomatedSnapshot creates a point-in-time snapshot, uploads it to Telegram, and prunes older snapshots.
 func (s *Server) PerformAutomatedSnapshot(ctx context.Context) error {
-	if s.tg == nil {
+	if s.tg() == nil {
 		return fmt.Errorf("telegram client manager is not initialized")
 	}
 
@@ -333,11 +386,11 @@ func (s *Server) PerformAutomatedSnapshot(ctx context.Context) error {
 	}
 	defer os.Remove(gzPath)
 
-	return s.tg.Run(ctx, func(runCtx context.Context) error {
-		if err := s.tg.EnsureStorageChannel(runCtx); err != nil {
+	return s.tg().Run(ctx, func(runCtx context.Context) error {
+		if err := s.tg().EnsureStorageChannel(runCtx); err != nil {
 			return err
 		}
-		_, err := s.tg.UploadSnapshot(runCtx, gzPath, s.limiter)
+		_, err := s.tg().UploadSnapshot(runCtx, gzPath, s.limiter)
 		return err
 	})
 }

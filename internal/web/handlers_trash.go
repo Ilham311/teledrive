@@ -86,10 +86,10 @@ func (s *Server) handleHardDeleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If Telegram client is active, delete the message from the Storage Channel
-	if s.tg != nil && file.TelegramMessageID > 0 {
-		_ = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-			_ = s.tg.EnsureStorageChannel(runCtx)
-			return s.tg.DeleteMessages(runCtx, file.TelegramMessageID)
+	if s.tg() != nil && file.TelegramMessageID > 0 {
+		_ = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+			_ = s.tg().EnsureStorageChannel(runCtx)
+			return s.tg().DeleteMessages(runCtx, file.TelegramMessageID)
 		})
 	}
 
@@ -109,7 +109,7 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.tg != nil && len(files) > 0 {
+	if s.tg() != nil && len(files) > 0 {
 		var msgIDs []int
 		for _, f := range files {
 			if f.TelegramMessageID > 0 {
@@ -117,9 +117,9 @@ func (s *Server) handleEmptyTrash(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(msgIDs) > 0 {
-			_ = s.tg.Run(r.Context(), func(runCtx context.Context) error {
-				_ = s.tg.EnsureStorageChannel(runCtx)
-				return s.tg.DeleteMessages(runCtx, msgIDs...)
+			_ = s.tg().Run(r.Context(), func(runCtx context.Context) error {
+				_ = s.tg().EnsureStorageChannel(runCtx)
+				return s.tg().DeleteMessages(runCtx, msgIDs...)
 			})
 		}
 	}
@@ -142,7 +142,7 @@ func (s *Server) StartPeriodicTrashPurge(ctx context.Context) {
 			case <-ticker.C:
 				cutoff := time.Now().Add(-30 * 24 * time.Hour)
 				expiredFiles, err := s.db.GetExpiredTrashFiles(cutoff)
-				if err == nil && len(expiredFiles) > 0 && s.tg != nil {
+				if err == nil && len(expiredFiles) > 0 && s.tg() != nil {
 					var msgIDs []int
 					for _, f := range expiredFiles {
 						if f.TelegramMessageID > 0 {
@@ -150,9 +150,9 @@ func (s *Server) StartPeriodicTrashPurge(ctx context.Context) {
 						}
 					}
 					if len(msgIDs) > 0 {
-						_ = s.tg.Run(ctx, func(runCtx context.Context) error {
-							_ = s.tg.EnsureStorageChannel(runCtx)
-							return s.tg.DeleteMessages(runCtx, msgIDs...)
+						_ = s.tg().Run(ctx, func(runCtx context.Context) error {
+							_ = s.tg().EnsureStorageChannel(runCtx)
+							return s.tg().DeleteMessages(runCtx, msgIDs...)
 						})
 					}
 				}
