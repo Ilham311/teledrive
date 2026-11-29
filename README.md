@@ -208,14 +208,17 @@ Open your browser and navigate to:
 
 The repo ships a `Dockerfile` and `railway.toml`, so Railway builds it as-is.
 
-1. Create a project from this repository (Railway picks up the Dockerfile).
-2. Set the required variables: `TELEDRIVE_SECRET_KEY`, `TELEDRIVE_ADMIN_PASSWORD`, and the Telegram app credentials (`TELEDRIVE_TG_APP_ID`, `TELEDRIVE_TG_APP_HASH`).
-3. **Attach a volume mounted at `/data`** — the SQLite database (and therefore the virtual file system and the encrypted MTProto session) lives there; without it every redeploy starts empty.
-4. Railway injects `PORT`; TeleDrive honors it automatically (`TELEDRIVE_PORT` overrides when set).
-5. `TELEDRIVE_HOST` defaults to `0.0.0.0`, which is what the platform router expects.
+1. Create a project from this repository and connect `Ilham311/teledrive` on `main`.
+2. **Attach a volume mounted at `/data`** — the SQLite database (and therefore the virtual file system and the encrypted MTProto session) lives there; without it every redeploy starts empty. Use a Railway volume, not a Docker `VOLUME` instruction: Railway rejects the latter.
+3. Set the required variables:
+   - `TELEDRIVE_SECRET_KEY` — run `teledrive gen-secret` once and keep the value forever; changing it invalidates every login and makes existing files unreadable.
+   - `TELEDRIVE_ADMIN_PASSWORD` — the dashboard password.
+   - `TELEDRIVE_TG_APP_ID` / `TELEDRIVE_TG_APP_HASH` — from <https://my.telegram.org>. The server **will not start without them** and exits with `Telegram credentials not configured`.
+4. Generate a public domain pointing at port `8080`.
+5. Railway injects `PORT`; TeleDrive honors it automatically (`TELEDRIVE_PORT` overrides when set). `TELEDRIVE_HOST` defaults to `0.0.0.0`, which is what the platform router expects.
 6. Music autopilot needs Python and the engine checkout inside the container, so either bake those into your own image or set `TELEDRIVE_MUSIC_ENABLED=0` on a stock deploy — the rest of the app is unaffected.
 
-Then run `teledrive login` once (locally or via a one-off Railway shell) to link the Telegram account; after that the server runs 24/7 on its own.
+Then run `teledrive login` once against the same database to link the Telegram account; after that the server runs 24/7 on its own.
 
 ---
 
