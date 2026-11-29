@@ -40,11 +40,13 @@ func (p *EngineProbe) Status() (bool, string) {
 	return p.ready, p.why
 }
 
-// Start runs the first probe immediately and refreshes on a slow timer;
-// it never blocks callers more than one probe cycle.
+// Start runs the first probe synchronously and then refreshes on a slow
+// timer. The first one is synchronous on purpose: start-up prints a banner
+// describing engine state, and an asynchronous probe would leave it blank.
+// The cost is bounded by the probe's own timeout.
 func (p *EngineProbe) Start(ctx context.Context) {
+	p.probeNow()
 	go func() {
-		p.probeNow()
 		tick := time.NewTicker(60 * time.Second)
 		defer tick.Stop()
 		for {
