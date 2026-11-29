@@ -107,3 +107,52 @@ func TestClientManager_DisconnectAndAccountInfo(t *testing.T) {
 	}
 }
 
+
+func TestNormalizePhone(t *testing.T) {
+	good := map[string]string{
+		"+628123456789":     "+628123456789",
+		"+62 812-3456-789":  "+628123456789",
+		"+62 (812) 3456789": "+628123456789",
+	}
+	for in, want := range good {
+		got, err := normalizePhone(in)
+		if err != nil || got != want {
+			t.Errorf("normalizePhone(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "628123456789", "+123", "abc"} {
+		if _, err := normalizePhone(bad); err == nil {
+			t.Errorf("normalizePhone(%q) should fail", bad)
+		}
+	}
+}
+
+func TestLoginWizardStateMachine(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer database.Close()
+
+	w := NewLoginWizard(database, "test-secret")
+	if state, _, _ := w.State(); state != LoginStateIdle {
+		t.Fatalf("initial state = %q, want idle", state)
+	}
+
+	// Signing in before a code was requested must fail, and must not panic.
+	if _, err := w.SignIn(context.Background(), "12345"); err == nil {
+		t.Fatal("SignIn without SendCode should fail")
+	}
+	if state, _, msg := w.State(); state != LoginStateFailed || msg == "" {
+		t.Fatalf("state after failure = %q / %q", state, msg)
+	}
+
+	// Empty credentials are rejected before any network call.
+	if _, err := w.SendCode(context.Background(), 0, "", "+628123456789"); err == nil {
+		t.Fatal("SendCode without app credentials should fail")
+	}
+	if _, err := w.SendCode(context.Background(), 12345, "hash", "not-a-phone"); err == nil {
+		t.Fatal("SendCode with a bad phone should fail")
+	}
+}

@@ -140,9 +140,12 @@
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <svg class="icon icon-sm" style="flex-shrink: 0;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
                     <span style="font-size: 0.85rem; line-height: 1.4;">
-                        <strong>Telegram Disconnected:</strong> TeleDrive is currently unlinked from Telegram. File uploads and streaming are unavailable. Run <code>teledrive login</code> in your terminal to pair an account.
+                        <strong>Telegram Disconnected:</strong> TeleDrive is currently unlinked from Telegram. File uploads and streaming are unavailable.
                     </span>
                 </div>
+                <button class="btn btn-primary" style="padding: 6px 14px; font-size: 0.8rem; white-space: nowrap;" onclick="openTelegramLink()">
+                    Link Telegram
+                </button>
             </div>
 
             <!-- Drive Content Tab -->
@@ -510,6 +513,78 @@
             <p style="font-size: 0.8rem; color: var(--text-muted);">
                 Scan this with your mobile camera to open or download directly.
             </p>
+        </div>
+    </div>
+
+    <!-- Link Telegram Modal (phone → code → 2FA) -->
+    <div id="tg-link-modal" class="modal-overlay">
+        <div class="modal-dialog" style="max-width: 460px;">
+            <div class="modal-header">
+                <h3 class="modal-title">Link Telegram Account</h3>
+                <button class="btn-icon" onclick="closeTelegramLink()">
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+
+            <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 14px; line-height: 1.5;">
+                Use a Telegram account you own. The App ID and App Hash come from
+                <a href="https://my.telegram.org" target="_blank" rel="noopener" style="color: var(--primary);">my.telegram.org</a>
+                (API development tools). You only need to enter them once.
+            </p>
+
+            <!-- Step 1: credentials + phone -->
+            <div id="tg-step-phone">
+                <div class="form-group">
+                    <label class="form-label">App ID</label>
+                    <input type="text" id="tg-app-id" class="form-input" inputmode="numeric" autocomplete="off" placeholder="12345678">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">App Hash</label>
+                    <input type="password" id="tg-app-hash" class="form-input" autocomplete="off" placeholder="32-character hexadecimal hash">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Phone number</label>
+                    <input type="tel" id="tg-phone" class="form-input" autocomplete="off" placeholder="+628123456789">
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" onclick="closeTelegramLink()">Cancel</button>
+                    <button id="tg-send-code-btn" class="btn btn-primary" onclick="tgSendCode()">Send code</button>
+                </div>
+            </div>
+
+            <!-- Step 2: verification code -->
+            <div id="tg-step-code" style="display: none;">
+                <p id="tg-code-hint" style="font-size: 0.85rem; margin-bottom: 12px;"></p>
+                <div class="form-group">
+                    <label class="form-label">Verification code</label>
+                    <input type="text" id="tg-code" class="form-input" inputmode="numeric" autocomplete="one-time-code" placeholder="12345">
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" onclick="tgBackToPhone()">Back</button>
+                    <button id="tg-sign-in-btn" class="btn btn-primary" onclick="tgSignIn()">Verify</button>
+                </div>
+            </div>
+
+            <!-- Step 3: 2FA password -->
+            <div id="tg-step-password" style="display: none;">
+                <p style="font-size: 0.85rem; margin-bottom: 12px;">This account has two-step verification enabled.</p>
+                <div class="form-group">
+                    <label class="form-label">Cloud password</label>
+                    <input type="password" id="tg-2fa" class="form-input" autocomplete="off">
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" onclick="closeTelegramLink()">Cancel</button>
+                    <button id="tg-2fa-btn" class="btn btn-primary" onclick="tgSubmitPassword()">Sign in</button>
+                </div>
+            </div>
+
+            <!-- Step 4: done -->
+            <div id="tg-step-done" style="display: none; text-align: center; padding: 12px 0;">
+                <p style="font-size: 0.95rem; margin-bottom: 8px;">✅ Account linked.</p>
+                <p style="font-size: 0.8rem; color: var(--text-muted);">Restarting the server to bring the connection online…</p>
+            </div>
+
+            <p id="tg-link-error" style="display: none; color: var(--danger); font-size: 0.8rem; margin-top: 10px;"></p>
         </div>
     </div>
 

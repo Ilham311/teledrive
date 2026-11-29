@@ -86,3 +86,10 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		func() []string { return music.AuditCredentials(mcfg.EngineRepo) },
 	)
 }
+
+// hasStoredSession reports whether an MTProto session is already linked, so
+// start-up can tell "configured but not linked" from "ready to serve files".
+func hasStoredSession(database *db.DB) bool {
+	s, err := database.GetSetting("telegram_session")
+	return err == nil && s != ""
+}

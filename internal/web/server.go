@@ -33,6 +33,9 @@ type Server struct {
 	// music (nil = feature disabled on this instance)
 	musicAPI *MusicAPI
 
+	// wizard drives browser-side Telegram linking (nil = not available)
+	wizard *telegram.LoginWizard
+
 	// Concurrency safety for hot-restore and snapshot operations
 	dbMu       sync.RWMutex
 	snapshotMu sync.Mutex
@@ -174,6 +177,18 @@ func (s *Server) routes() {
 // snapshots.
 func (s *Server) Limiter() *telegram.SafeLimiter {
 	return s.limiter
+}
+
+// WithLoginWizard enables the browser login wizard, so an account can be
+// linked on a hosted instance that has no terminal.
+func WithLoginWizard(w *telegram.LoginWizard) ServerOption {
+	return func(s *Server) {
+		if w == nil {
+			return
+		}
+		s.wizard = w
+		s.loginRoutes()
+	}
 }
 
 // WithLimiter shares one safe-mode limiter with background workers created

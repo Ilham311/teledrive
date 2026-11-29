@@ -80,7 +80,6 @@ Commands:
 Support development: https://saweria.co/herliansyah26`)
 }
 
-
 func openDatabase(cfg *app.Config) *db.DB {
 	database, err := db.Open(cfg.DBPath)
 	if err != nil {

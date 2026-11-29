@@ -188,10 +188,19 @@ func runServer(cfg *app.Config) {
 	// how an operator links an account (and how a hosted container stays up
 	// instead of crash-looping). Only file transfer needs the MTProto client.
 	var mgr *telegram.ClientManager
-	if appID == 0 || appHash == "" {
-		fmt.Println("⚠️  Telegram credentials not configured — the dashboard will start in read-only mode.")
-		fmt.Println("   Set TELEDRIVE_TG_APP_ID and TELEDRIVE_TG_APP_HASH, then run `teledrive login`.")
-	} else {
+	linked := appID != 0 && appHash != "" && hasStoredSession(database)
+	if appID == 0 || appHash == "" || !linked {
+		if appID == 0 || appHash == "" {
+			fmt.Println("⚠️  Telegram credentials not configured — starting in setup mode.")
+		} else {
+			fmt.Println("⚠️  No Telegram account linked yet — starting in setup mode.")
+		}
+		fmt.Println("   Open the dashboard and use \"Link Telegram\" to sign in with a phone number, code and 2FA password.")
+	}
+	if appID != 0 && appHash != "" {
+		// Build the client whenever credentials exist: after the wizard links
+		// an account it restarts the process, and this is what picks the new
+		// session up. Before linking, requests simply report "not linked".
 		mgr = telegram.NewClientManager(database, appID, appHash, cfg.SecretKey)
 		if cfg.StorageChannelID != 0 {
 			mgr.SetConfiguredChannelID(cfg.StorageChannelID)
@@ -244,7 +253,8 @@ func runServer(cfg *app.Config) {
 	}
 	cfg.Port = strconv.Itoa(boundPort)
 
-	opts := []web.ServerOption{web.WithLimiter(limiter)}
+	wizard := telegram.NewLoginWizard(database, cfg.SecretKey)
+	opts := []web.ServerOption{web.WithLimiter(limiter), web.WithLoginWizard(wizard)}
 	if musicAPI != nil {
 		opts = append(opts, web.WithMusicAPI(musicAPI))
 	}

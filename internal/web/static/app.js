@@ -2452,12 +2452,112 @@ async function loadTelegramStatus() {
     }
 }
 
+// --- Browser-side Telegram linking (phone -> code -> 2FA) ---
+function tgLinkError(msg) {
+    const el = document.getElementById("tg-link-error");
+    if (!el) return;
+    if (!msg) { el.style.display = "none"; el.innerText = ""; return; }
+    el.style.display = "block";
+    el.innerText = msg;
+}
+
+function tgLinkStep(step) {
+    for (const id of ["phone", "code", "password", "done"]) {
+        const el = document.getElementById("tg-step-" + id);
+        if (el) el.style.display = (id === step) ? "block" : "none";
+    }
+}
+
+function openTelegramLink() {
+    const modal = document.getElementById("tg-link-modal");
+    if (!modal) return;
+    tgLinkError("");
+    tgLinkStep("phone");
+    modal.style.display = "flex";
+}
+
+function closeTelegramLink() {
+    const modal = document.getElementById("tg-link-modal");
+    if (modal) modal.style.display = "none";
+}
+
+function tgBackToPhone() {
+    tgLinkError("");
+    tgLinkStep("phone");
+}
+
+async function tgPost(path, body, btn) {
+    if (btn) { btn.disabled = true; btn.dataset.label = btn.innerText; btn.innerText = "Working…"; }
+    try {
+        const res = await fetch(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Request failed");
+        return data;
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerText = btn.dataset.label || "Retry"; }
+    }
+}
+
+async function tgSendCode() {
+    tgLinkError("");
+    const appID = parseInt(document.getElementById("tg-app-id").value.trim(), 10) || 0;
+    const appHash = document.getElementById("tg-app-hash").value.trim();
+    const phone = document.getElementById("tg-phone").value.trim();
+    if (!appID || !appHash || !phone) {
+        tgLinkError("App ID, App Hash and phone number are all required.");
+        return;
+    }
+    try {
+        const data = await tgPost("/api/login/send_code", { app_id: appID, app_hash: appHash, phone: phone },
+            document.getElementById("tg-send-code-btn"));
+        const hint = document.getElementById("tg-code-hint");
+        if (hint) hint.innerText = data.hint || "Login code sent.";
+        tgLinkStep("code");
+    } catch (err) {
+        tgLinkError(err.message);
+    }
+}
+
+async function tgSignIn() {
+    tgLinkError("");
+    const code = document.getElementById("tg-code").value.trim();
+    if (!code) { tgLinkError("Enter the verification code."); return; }
+    try {
+        const data = await tgPost("/api/login/sign_in", { code: code },
+            document.getElementById("tg-sign-in-btn"));
+        if (data.state === "password_needed") {
+            tgLinkStep("password");
+            return;
+        }
+        tgLinkStep("done");
+    } catch (err) {
+        tgLinkError(err.message);
+    }
+}
+
+async function tgSubmitPassword() {
+    tgLinkError("");
+    const password = document.getElementById("tg-2fa").value;
+    if (!password) { tgLinkError("Enter the 2FA cloud password."); return; }
+    try {
+        await tgPost("/api/login/password", { password: password },
+            document.getElementById("tg-2fa-btn"));
+        tgLinkStep("done");
+    } catch (err) {
+        tgLinkError(err.message);
+    }
+}
+
 async function confirmDisconnectTelegram() {
     const confirmed = confirm(
         "Are you sure you want to disconnect Telegram from TeleDrive?\n\n" +
         "• The MTProto session will be revoked.\n" +
         "• Virtual files and folders in SQLite will be preserved.\n" +
-        "• To resume file uploads or downloads, you will need to run 'teledrive login' in your terminal."
+        "• To resume file uploads or downloads, use \"Link Telegram\" to sign in again."
     );
     if (!confirmed) return;
 
