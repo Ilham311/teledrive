@@ -49,6 +49,8 @@ func main() {
 		runRestore(cfg)
 	case "update":
 		runUpdate(cfg)
+	case "gen-secret":
+		runGenSecret()
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -72,6 +74,7 @@ Commands:
   backup    Export SQLite snapshot and upload to Telegram Storage Channel
   restore   Restore SQLite database from Telegram Storage Channel
   update    Check and update TeleDrive to the latest version
+  gen-secret  Print a random key for TELEDRIVE_SECRET_KEY (run once, then keep it secret)
   version   Show TeleDrive version
 
 Support development: https://saweria.co/herliansyah26`)
