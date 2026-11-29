@@ -45,13 +45,22 @@ func (m *ClientManager) CompleteUpload(ctx context.Context, fileID int64, totalP
 // Without it every track is stored as an anonymous blob: no title, no artist,
 // no duration, so a Telegram client shows the filename and cannot seek.
 type AudioMeta struct {
-	Title    string
+	Title     string
 	Performer string
-	Duration int // seconds
+	Duration  int // seconds
 }
 
-// CompleteUploadAudio is CompleteUpload plus a documentAttributeAudio, which is
-// what makes Telegram treat the file as a song rather than a generic document.
+// CompleteUploadAudio is CompleteUpload plus the attributes that make Telegram
+// treat the file as a playable song rather than a generic document.
+//
+// Two attributes matter, and for different reasons:
+//
+//   - documentAttributeAudio: this is what routes the file into Telegram's audio
+//     player. A document without it is an attachment — visible but not playable,
+//     which is exactly the "songs are silent / can't be played" symptom.
+// documentAttributeVideo is deliberately NOT added: it reclassifies an
+// audio-only file as video, and the mobile clients then hand it to the video
+// player, which cannot play it — visible as a song that never starts.
 func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string, meta AudioMeta) (int, int64, int64, error) {
 	channelID, accessHash, err := m.StorageChannel()
 	if err != nil {
@@ -74,7 +83,8 @@ func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, t
 			FileName: fileName,
 		},
 	}
-	if meta.Title != "" || meta.Performer != "" || meta.Duration > 0 {
+	isMedia := meta.Title != "" || meta.Performer != "" || meta.Duration > 0
+	if isMedia {
 		audio := &tg.DocumentAttributeAudio{Duration: meta.Duration}
 		if meta.Title != "" {
 			audio.SetTitle(meta.Title)
@@ -82,7 +92,7 @@ func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, t
 		if meta.Performer != "" {
 			audio.SetPerformer(meta.Performer)
 		}
-		attrs = append([]tg.DocumentAttributeClass{audio}, attrs...)
+		attrs = append(attrs, audio)
 	}
 
 	media := &tg.InputMediaUploadedDocument{
@@ -191,3 +201,4 @@ func parseMessageDocument(msg *tg.Message) (int, int64, int64, error) {
 	}
 	return 0, 0, 0, fmt.Errorf("message did not contain a document media object")
 }
+

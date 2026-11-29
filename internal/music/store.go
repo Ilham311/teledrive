@@ -254,6 +254,18 @@ func EnsureSchema(database *db.DB) error {
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE INDEX IF NOT EXISTS idx_music_jobs_status ON music_jobs(status);
+		-- Permanent record of what has been backed up. Job rows are pruned
+		-- after a week, but the discovery sweep revisits the same links every
+		-- day; without this table it would re-download the whole library.
+		CREATE TABLE IF NOT EXISTS music_seen (
+			url TEXT PRIMARY KEY,
+			backed_up_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+		-- Operator-added sources (playlist/album URLs) polled periodically.
+		CREATE TABLE IF NOT EXISTS music_seeds (
+			url TEXT PRIMARY KEY,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
 	`)
 	if err != nil {
 		return err
@@ -301,4 +313,57 @@ func (s *Store) AutoWatchPersistent() int {
 		return 0
 	}
 	return -1
+}
+// MarkBackedUp records that a URL's music is now in the cloud. The record
+// outlives the job row (which is pruned after a week) so a periodic discovery
+// sweep does not download the same song again.
+func (s *Store) MarkBackedUp(ctx context.Context, url string) error {
+	_, err := s.ExecContext(ctx,
+		`INSERT INTO music_seen (url) VALUES (?) ON CONFLICT(url) DO NOTHING`, url)
+	return err
+}
+
+// IsBackedUp reports whether this URL was already backed up successfully.
+func (s *Store) IsBackedUp(ctx context.Context, url string) bool {
+	var n int
+	err := s.QueryRowContext(ctx, `SELECT COUNT(1) FROM music_seen WHERE url = ?`, url).Scan(&n)
+	return err == nil && n > 0
+}
+
+// BackedUpCount is the number of distinct sources already backed up (the
+// dashboard shows progress of the initial sweep).
+func (s *Store) BackedUpCount(ctx context.Context) int {
+	var n int
+	_ = s.QueryRowContext(ctx, `SELECT COUNT(1) FROM music_seen`).Scan(&n)
+	return n
+}
+
+// DBSeeds is the persistent seed list backed by the instance database.
+type DBSeeds struct{ Store *Store }
+
+func (s DBSeeds) Add(ctx context.Context, url string) error {
+	_, err := s.Store.ExecContext(ctx,
+		`INSERT INTO music_seeds (url) VALUES (?) ON CONFLICT(url) DO NOTHING`, url)
+	return err
+}
+
+func (s DBSeeds) List() []string {
+	rows, err := s.Store.Query(`SELECT url FROM music_seeds ORDER BY url ASC`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var u string
+		if rows.Scan(&u) == nil {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (s DBSeeds) Remove(ctx context.Context, url string) error {
+	_, err := s.Store.ExecContext(ctx, `DELETE FROM music_seeds WHERE url = ?`, url)
+	return err
 }

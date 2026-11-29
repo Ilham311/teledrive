@@ -284,6 +284,10 @@ func (w *Worker) process(ctx context.Context, job *Job) {
 		return
 	}
 	w.store.Update(ctx, job.ID, "done", "", upCount, upBytes, trackIDs)
+	// Remember the source permanently: job rows are pruned after a week, but
+	// the discovery sweep revisits the same links, and without this record it
+	// would download the entire library again every sweep.
+	_ = w.store.MarkBackedUp(ctx, job.URL)
 	w.mu.Lock()
 	w.engineErrs = 0
 	w.mu.Unlock()

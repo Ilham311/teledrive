@@ -193,6 +193,25 @@ async function loadMusicContent() {
             auditEl.textContent = "Sources: " + status.engine.audit.join(" · ");
         }
 
+        // Discovery: the part that keeps finding music on its own.
+        const discEl = document.getElementById("music-discovery-state");
+        if (discEl) {
+            const d = status.discovery;
+            if (!d) {
+                discEl.textContent = "not available on this instance";
+            } else {
+                discEl.textContent = (d.running ? "Sweeping Telegram history…" : "Idle — watches links as they arrive") +
+                    " · " + (d.backed_up ?? 0) + " sources already backed up";
+            }
+        }
+        const seedEl = document.getElementById("music-seed-list");
+        if (seedEl) {
+            const seeds = status.seeds || [];
+            seedEl.textContent = seeds.length
+                ? "Polled sources: " + seeds.join(" · ")
+                : "No polled sources yet — add a playlist above to back it up continuously.";
+        }
+
         renderMusicJobs(jobs);
     } catch (e) {
         console.error("Music tab load failed", e);
@@ -273,6 +292,32 @@ async function setMusicAutoWatch(enabled) {
     } catch (e) {
         showToast("Failed to update auto-watch: " + e.message, "error");
     }
+}
+
+async function sweepMusicNow() {
+    try {
+        const res = await fetch("/api/music/sweep", { method: "POST" });
+        if (!res.ok) { showToast(await res.text() || "Sweep failed", "error"); return; }
+        showToast("Scanning Telegram history for music links", "success");
+        loadMusicContent();
+    } catch (e) { showToast("Sweep failed: " + e.message, "error"); }
+}
+
+async function addMusicSeed() {
+    const input = document.getElementById("music-seed-input");
+    const url = (input && input.value || "").trim();
+    if (!url) return;
+    try {
+        const res = await fetch("/api/music/seed", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url })
+        });
+        if (!res.ok) { showToast(await res.text() || "Could not add source", "error"); return; }
+        input.value = "";
+        showToast("Source added — it will be backed up and re-checked", "success");
+        loadMusicContent();
+    } catch (e) { showToast("Could not add source: " + e.message, "error"); }
 }
 
 // Poll the queue while the Music tab is open so progress appears live.

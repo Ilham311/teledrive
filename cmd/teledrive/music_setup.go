@@ -45,7 +45,7 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 	probe := music.NewEngineProbe(mcfg)
 	probe.Start(ctx)
 
-	watcher := music.NewWatcher(mcfg, func(ctx context.Context, url, source string) error {
+	enqueue := func(ctx context.Context, url, source string) error {
 		// The update handler's context dies when it returns; the enqueue is a
 		// local SQLite write that must survive that, but never outlive
 		// shutdown (hence the parent link via WithoutCancel + a deadline).
@@ -53,7 +53,45 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		defer cancel()
 		_, err := worker.Submit(enqCtx, url, source)
 		return err
+	}
+
+	watcher := music.NewWatcher(mcfg, enqueue)
+
+	// Discovery: build the library from what the account already has (its whole
+	// visible history) and keep polling any seeds. Without it a fresh instance
+	// backs up nothing until somebody pastes a link, which is not a 24/7 backup.
+	discovery := music.NewDiscovery(mcfg,
+		func(ctx context.Context, perChat int) (<-chan string, error) {
+			c := mgr()
+			if c == nil {
+				return nil, fmt.Errorf("Telegram is not linked yet")
+			}
+			out := make(chan string, 64)
+			// Run inside the client's single event loop: the API calls are only
+			// valid there, and the sweep must not start a second Run.
+			go func() {
+				if err := c.Run(ctx, func(runCtx context.Context) error {
+					return c.EachText(runCtx, perChat, out)
+				}); err != nil && ctx.Err() == nil {
+					slog.Warn("music: history sweep ended", "err", err)
+				}
+			}()
+			return out, nil
+		},
+		func(ctx context.Context, url string) bool { return store.IsBackedUp(ctx, url) },
+		enqueue)
+	// The sweep must not run before an account (and its storage channel) exists:
+	// otherwise it reads an empty dialog list and concludes there is no music.
+	discovery.SetReadyCheck(func() bool {
+		c := mgr()
+		if c == nil {
+			return false
+		}
+		_, _, err := c.StorageChannel()
+		return err == nil
 	})
+	discovery.SetSeedStore(music.DBSeeds{Store: store})
+	discovery.Start(ctx)
 
 	worker.Start(ctx)
 	go func() {
@@ -98,7 +136,7 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		func() bool { return true },
 		probe.Status,
 		func() []string { return music.AuditCredentials(mcfg.EngineRepo) },
-	), watcher
+	).WithDiscovery(discovery), watcher
 }
 
 // resolveAppCredentials reads the Telegram app id/hash from the environment,

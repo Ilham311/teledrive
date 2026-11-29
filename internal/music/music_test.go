@@ -405,3 +405,68 @@ func TestIsTrackPage(t *testing.T) {
 		t.Errorf("missed a track link: %v", got)
 	}
 }
+
+// The 24/7 claim only holds if an instance builds a library from what the
+// account already has. This covers the sweep's contract: dedupe within a run,
+// skip what is already backed up, and ignore non-track pages.
+func TestDiscoverySweep(t *testing.T) {
+	database, err := db.Open(filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := EnsureSchema(database); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(database)
+
+	var got []string
+	cfg := Config{SweepOnStart: true, SweepPerChat: 10}
+	d := NewDiscovery(cfg,
+		func(ctx context.Context, per int) (<-chan string, error) {
+			out := make(chan string, 8)
+			out <- "listen https://open.spotify.com/track/aaa"
+			out <- "again https://open.spotify.com/track/aaa"        // duplicate
+			out <- "artist https://open.spotify.com/artist/bbb"       // not a track
+			out <- "album https://tidal.com/browse/album/ccc"         // playlist: allowed
+			out <- "done https://open.spotify.com/track/ddd"
+			close(out)
+			return out, nil
+		},
+		func(ctx context.Context, u string) bool { return store.IsBackedUp(ctx, u) },
+		func(ctx context.Context, u, src string) error {
+			got = append(got, u)
+			return nil
+		})
+	d.sweep(context.Background())
+
+	want := []string{
+		"https://open.spotify.com/track/aaa",
+		"https://tidal.com/browse/album/ccc",
+		"https://open.spotify.com/track/ddd",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("queued %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("queued %v, want %v", got, want)
+		}
+	}
+
+	// A URL recorded as backed up must be skipped on the next sweep.
+	if err := store.MarkBackedUp(context.Background(), want[0]); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	d2 := NewDiscovery(cfg, d.history,
+		func(ctx context.Context, u string) bool { return store.IsBackedUp(ctx, u) },
+		func(ctx context.Context, u, src string) error { got = append(got, u); return nil })
+	d2.sweep(context.Background())
+	if len(got) != 2 || got[0] != want[1] {
+		t.Fatalf("second sweep queued %v, want the two not-yet-backed-up", got)
+	}
+	if n := store.BackedUpCount(context.Background()); n != 1 {
+		t.Fatalf("backed up count = %d, want 1", n)
+	}
+}

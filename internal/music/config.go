@@ -30,6 +30,13 @@ type Config struct {
 	EngineRepo     string // Downloader repo the engine imports
 	SidecarPath    string
 	SidecarTimeout time.Duration
+
+	// Discovery: build the library from what the account already has.
+	SweepOnStart bool          // walk Telegram history once at start-up
+	SweepPerChat int           // messages read per dialog (0 = default 200)
+	SeedURLs     []string      // playlists/albums polled periodically
+	SeedInterval time.Duration // how often each seed is re-checked
+
 	// SecretKey is the instance's zero-knowledge master key (app.Config).
 	// Set by the server when wiring the worker; never from env.
 	SecretKey string
@@ -66,6 +73,30 @@ func loadConfig() Config {
 	}
 
 	sidecar := resolveSidecar(repo)
+
+	// Discovery settings. The sweep is ON by default: an instance whose whole
+	// point is a 24/7 backup should start building the library from what the
+	// account already has, not sit idle until somebody pastes a link.
+	perChat := 200
+	if v := envMusic("TELEDRIVE_MUSIC_SWEEP_PER_CHAT", ""); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			perChat = n
+		}
+	}
+	seedInterval := 6 * time.Hour
+	if v := envMusic("TELEDRIVE_MUSIC_SEED_INTERVAL", ""); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			seedInterval = d
+		}
+	}
+	var seeds []string
+	for _, part := range strings.FieldsFunc(envMusic("TELEDRIVE_MUSIC_SEEDS", ""),
+		func(r rune) bool { return r == ',' || r == '\n' || r == ';' || r == ' ' }) {
+		if part != "" {
+			seeds = append(seeds, part)
+		}
+	}
+
 	return Config{
 		Enabled:        envMusic("TELEDRIVE_MUSIC_ENABLED", "1") != "0" && fileExists(sidecar),
 		AutoWatch:      envMusic("TELEDRIVE_MUSIC_AUTOWATCH", "1") != "0",
@@ -75,6 +106,10 @@ func loadConfig() Config {
 		EngineRepo:     repo,
 		SidecarPath:    sidecar,
 		SidecarTimeout: timeout,
+		SweepOnStart:   envMusic("TELEDRIVE_MUSIC_SWEEP", "1") != "0",
+		SweepPerChat:   perChat,
+		SeedURLs:       seeds,
+		SeedInterval:   seedInterval,
 	}
 }
 

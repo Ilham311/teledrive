@@ -311,6 +311,23 @@
                     </button>
                 </div>
 
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px; margin-bottom: 16px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div>
+                            <div style="font-size: 0.85rem; font-weight: 600;">Library discovery</div>
+                            <div id="music-discovery-state" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 3px;">–</div>
+                        </div>
+                        <button class="btn" id="btn-music-sweep" onclick="sweepMusicNow()">Scan chats now</button>
+                    </div>
+                    <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;">
+                        <input id="music-seed-input" class="input" type="url"
+                               placeholder="Playlist / album URL to keep backing up (e.g. a Spotify playlist)"
+                               style="flex: 1; min-width: 220px;" onkeydown="if(event.key==='Enter') addMusicSeed()">
+                        <button class="btn" onclick="addMusicSeed()">Track source</button>
+                    </div>
+                    <div id="music-seed-list" style="font-size: 0.74rem; color: var(--text-muted); margin-top: 8px; line-height: 1.5;"></div>
+                </div>
+
                 <div class="table-container" style="overflow-x: auto;">
                     <table class="data-table">
                         <thead>
