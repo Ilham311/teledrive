@@ -3,6 +3,13 @@
 # platform default (which honors it) stays in charge.
 
 [deploy]
+# Singapore: the operator and the Telegram account are in Indonesia, and the
+# engine fetches from providers that are far from us-east. The service region
+# and the volume region must match — a volume cannot be moved after creation,
+# so changing the region means creating a volume in the new one and restoring
+# the database from a snapshot (POST /api/snapshots/upload-restore).
+# Verified live via the edge header: x-railway-edge: sin1.
+#
 # The image entrypoint wires the music engine's runtime config first; overriding
 # startCommand here would skip it.
 startCommand = ""

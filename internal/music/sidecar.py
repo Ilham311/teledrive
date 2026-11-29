@@ -94,8 +94,10 @@ async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> li
     be repeated on every track.
 
     So: "01 - Title.flac" for multi-track (album/playlist, where order matters),
-    "Title.flac" for a single track. The title is read back from the file after
-    tagging — the engine just wrote the authoritative one there.
+    "Title.flac" for a single track. The title is read from the file after
+    tagging — the engine just wrote the authoritative one there — through
+    mutagen, which is in-process: ffprobe per track would spawn a process per
+    song and block the pinned loop for an album's worth of them.
     """
     from bot.core.text import safe_filename
 
@@ -103,16 +105,10 @@ async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> li
     many = len(items) > 1
     for i, it in enumerate(items):
         path, ext = it["path"], it["ext"]
-        title = ""
-        if _is_audio(path):
-            try:
-                meta = await audio_meta(path)
-                title = str(meta.get("title") or "").strip()
-            except Exception as e:  # noqa: BLE001 - naming is cosmetic
-                _log(f"read title failed ({path}): {type(e).__name__}: {e}")
+        title = _title_of(path) if _is_audio(path) else ""
         base = title or os.path.splitext(os.path.basename(path))[0]
         # A provider's temporary name ("dl_a1b2c3") is not a title; prefer the
-        # resolved identity, then the track number alone rather than nothing.
+        # resolved identity over it.
         if not base or base.startswith("dl_"):
             base = fallback
         # The engine already de-duplicates titles for collections; a track
@@ -133,6 +129,38 @@ async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> li
                     _log(f"rename failed ({path}): {e}")
         out.append((it, os.path.basename(it["path"])))
     return out
+
+
+def _title_of(path: str) -> str:
+    """Read TITLE straight from the file with mutagen.
+
+    Returns "" when the format is unknown or the tag is absent — the caller
+    then falls back to the engine's own name.
+    """
+    try:
+        import mutagen
+
+        f = mutagen.File(path)
+        if f is None:
+            return ""
+        tags = f.tags or {}
+        # Vorbis comments keep their original case; MP4 uses atom names; ID3
+        # returns frames. Cover all three without importing each format.
+        for key in ("TITLE", "title", "©nam", "TIT2"):
+            try:
+                val = tags.get(key)
+            except Exception:  # noqa: BLE001 - some tag objects raise on unknown keys
+                continue
+            if hasattr(val, "text"):  # ID3 frame
+                val = val.text
+            if isinstance(val, (list, tuple)):
+                val = val[0] if val else ""
+            text = str(val or "").strip()
+            if text:
+                return text
+    except Exception as e:  # noqa: BLE001 - naming is cosmetic
+        _log(f"read title failed ({path}): {type(e).__name__}: {e}")
+    return ""
 
 
 def main() -> int:
@@ -257,7 +285,7 @@ def main() -> int:
                 # The file on disk is the source of truth after tagging (the
                 # engine writes real title/artist there); read them back so the
                 # Telegram document carries a playable title/performer too.
-                meta = await audio_meta(it["path"]) if _is_audio(it["path"]) else {}
+                meta = audio_meta(it["path"]) if _is_audio(it["path"]) else {}
                 res["tracks"].append({
                     "path": it["path"], "name": name,
                     "mime": _mime(it["path"]), "size": size,
