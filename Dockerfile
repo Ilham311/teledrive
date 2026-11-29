@@ -14,6 +14,7 @@ WORKDIR /data
 COPY --from=build /out/teledrive /usr/local/bin/teledrive
 ENV TELEDRIVE_HOST=0.0.0.0 \
     TELEDRIVE_DB_PATH=/data/teledrive.db
+# No VOLUME instruction: Railway rejects it in favour of its own volumes.
 EXPOSE 8080
 ENTRYPOINT ["teledrive"]
 CMD ["server"]

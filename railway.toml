@@ -1,6 +1,6 @@
 [build]
-builder = "DOCKERFILE"
-dockerfilePath = "Dockerfile"
+# Dockerfile is auto-detected; builder is intentionally not pinned so the
+# platform default (which honors it) stays in charge.
 
 [deploy]
 startCommand = "/usr/local/bin/teledrive server"
