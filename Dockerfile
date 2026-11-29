@@ -15,6 +15,5 @@ COPY --from=build /out/teledrive /usr/local/bin/teledrive
 ENV TELEDRIVE_HOST=0.0.0.0 \
     TELEDRIVE_DB_PATH=/data/teledrive.db
 EXPOSE 8080
-VOLUME ["/data"]
 ENTRYPOINT ["teledrive"]
 CMD ["server"]
