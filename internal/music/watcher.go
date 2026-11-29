@@ -112,11 +112,30 @@ func peerIDs(p tg.PeerClass) []int64 {
 
 // messagesOf flattens an update batch to the concrete messages it carries
 // (new posts in any dialog kind, plus edits).
+//
+// The batch reaches the handler in every shape MTProto can use, and a shape
+// that is not listed is silently dropped — which is exactly how the autopilot
+// looks "on" in the dashboard while never firing. `updates.getDifference`
+// returns Updates/UpdatesCombined, but a live short update (a private chat
+// message, which is how most people share a link) arrives wrapped differently:
+//
+//   - UpdateShortMessage / UpdateShortChatMessage: gotd converts these to
+//     UpdateShort, handled below.
+//   - UpdateShortSentMessage: a message THIS account just sent. Its text lives
+//     on the update itself, not in a tg.Message, so it needs its own branch.
+//   - UpdateShort / UpdateShortChatMessage inside Updates.Updates: already
+//     covered by msgOf.
+//
+// Edits matter too: people paste a bare link, then edit the message to add one.
 func messagesOf(u tg.UpdatesClass) []*tg.Message {
 	var out []*tg.Message
 	add := func(mc tg.MessageClass) {
-		if m, ok := mc.(*tg.Message); ok {
+		switch m := mc.(type) {
+		case *tg.Message:
 			out = append(out, m)
+		case *tg.MessageService:
+			// No text to scan; kept out of the list on purpose.
+			_ = m
 		}
 	}
 	switch batch := u.(type) {
@@ -130,8 +149,30 @@ func messagesOf(u tg.UpdatesClass) []*tg.Message {
 		}
 	case *tg.UpdateShort:
 		add(msgOf(batch.Update))
+	case *tg.UpdateShortMessage:
+		out = append(out, shortMessage(batch))
+	case *tg.UpdateShortChatMessage:
+		out = append(out, shortChatMessage(batch))
 	}
 	return out
+}
+
+// shortMessage builds the message a private-chat short update carries. gotd
+// normally converts these before the handler sees them, but its conversion is
+// only installed on the generated dispatcher path; handling them here as well
+// is cheap and removes a whole class of "update arrived, was ignored".
+func shortMessage(u *tg.UpdateShortMessage) *tg.Message {
+	m := &tg.Message{ID: u.ID, Message: u.Message, Date: u.Date,
+		PeerID: &tg.PeerUser{UserID: u.UserID}}
+	m.SetOut(u.Out)
+	return m
+}
+
+func shortChatMessage(u *tg.UpdateShortChatMessage) *tg.Message {
+	m := &tg.Message{ID: u.ID, Message: u.Message, Date: u.Date,
+		PeerID: &tg.PeerChat{ChatID: u.ChatID}}
+	m.SetOut(u.Out)
+	return m
 }
 
 func msgOf(up tg.UpdateClass) tg.MessageClass {

@@ -1,16 +1,34 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+// DB is the instance database.
+//
+// The handle is swappable on purpose. A snapshot restore replaces the file on
+// disk, and every component that captured the old *sql.DB (the HTTP server,
+// the music store, the Telegram client's session storage, the upload worker)
+// would otherwise keep talking to a closed handle — the failure mode is a
+// dashboard that reports "sql: database is closed" for everything except the
+// handler that performed the restore.
+//
+// Reopen swaps the handle in place, so one call fixes every consumer at once
+// instead of requiring each feature to be re-wired by hand.
 type DB struct {
-	*sql.DB
+	mu  sync.RWMutex
+	db  *sql.DB
+	dsn string // kept so the handle can be re-opened after the file changes
 }
+
+// handle returns the live handle. Callers must hold at least a read lock.
+func (d *DB) handle() *sql.DB { return d.db }
 
 const schema = `
 PRAGMA foreign_keys = ON;
@@ -80,6 +98,15 @@ func Open(path string) (*DB, error) {
 	// ponytail: SQLite with WAL mode and 5s busy timeout handles concurrent readers
 	// and serialized writes cleanly without external database servers.
 	dsn := fmt.Sprintf("%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+	sdb, err := openHandle(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &DB{db: sdb, dsn: dsn}, nil
+}
+
+// openHandle opens one SQLite handle and applies the schema.
+func openHandle(dsn string) (*sql.DB, error) {
 	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite db: %w", err)
@@ -103,7 +130,116 @@ func Open(path string) (*DB, error) {
 	_, _ = sdb.Exec("CREATE INDEX IF NOT EXISTS idx_folders_deleted ON folders(deleted_at)")
 	_, _ = sdb.Exec("CREATE INDEX IF NOT EXISTS idx_files_deleted ON files(deleted_at)")
 
-	return &DB{DB: sdb}, nil
+	return sdb, nil
+}
+
+// Reopen opens a fresh handle to the same database file and swaps it in.
+//
+// This is what makes a snapshot restore usable: the file on disk is replaced
+// under us, and a handle that was open across the replacement keeps stale
+// state (and stays usable only until SQLite notices). Swapping the handle is
+// atomic from a consumer's point of view — a query either uses the old handle
+// (already finished or in flight against the old file) or the new one.
+func (d *DB) Reopen() error {
+	d.mu.Lock()
+	dsn := d.dsn
+	old := d.db
+	d.mu.Unlock()
+	if dsn == "" {
+		return fmt.Errorf("database was not opened with a path; cannot reopen")
+	}
+
+	// Open before closing so a failure leaves a working database behind.
+	fresh, err := openHandle(dsn)
+	if err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	d.db = fresh
+	d.mu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+// Close closes the current handle. The handle stays in place (closed): a
+// later query then fails with the usual "database is closed" error instead of
+// a nil dereference, and Reopen can still restore service.
+func (d *DB) Close() error {
+	d.mu.RLock()
+	old := d.db
+	d.mu.RUnlock()
+	if old == nil {
+		return nil
+	}
+	return old.Close()
+}
+
+// Exec, Query, QueryRow, and their Context variants forward to the live
+// handle. They exist so the swap above is invisible to every caller: the
+// methods are reached through the same *DB they always used.
+func (d *DB) Exec(query string, args ...any) (sql.Result, error) {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	if h == nil {
+		return nil, sql.ErrConnDone
+	}
+	return h.Exec(query, args...)
+}
+
+func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	if h == nil {
+		return nil, sql.ErrConnDone
+	}
+	return h.ExecContext(ctx, query, args...)
+}
+
+func (d *DB) Query(query string, args ...any) (*sql.Rows, error) {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	if h == nil {
+		return nil, sql.ErrConnDone
+	}
+	return h.Query(query, args...)
+}
+
+func (d *DB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	if h == nil {
+		return nil, sql.ErrConnDone
+	}
+	return h.QueryContext(ctx, query, args...)
+}
+
+func (d *DB) QueryRow(query string, args ...any) *sql.Row {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	return h.QueryRow(query, args...)
+}
+
+func (d *DB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	d.mu.RLock()
+	h := d.db
+	d.mu.RUnlock()
+	return h.QueryRowContext(ctx, query, args...)
+}
+
+// Path-independent helpers used around the swap.
+func (d *DB) DSN() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.dsn
 }
 
 // GetSetting retrieves a setting value by key.

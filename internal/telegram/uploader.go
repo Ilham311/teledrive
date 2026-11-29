@@ -38,6 +38,21 @@ func (m *ClientManager) UploadPart(ctx context.Context, fileID int64, partIndex 
 
 // CompleteUpload commits uploaded parts as a document message in the Storage Channel.
 func (m *ClientManager) CompleteUpload(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string) (int, int64, int64, error) {
+	return m.CompleteUploadAudio(ctx, fileID, totalParts, fileName, mimeType, AudioMeta{})
+}
+
+// AudioMeta carries the identity a music file should keep inside Telegram.
+// Without it every track is stored as an anonymous blob: no title, no artist,
+// no duration, so a Telegram client shows the filename and cannot seek.
+type AudioMeta struct {
+	Title    string
+	Performer string
+	Duration int // seconds
+}
+
+// CompleteUploadAudio is CompleteUpload plus a documentAttributeAudio, which is
+// what makes Telegram treat the file as a song rather than a generic document.
+func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string, meta AudioMeta) (int, int64, int64, error) {
 	channelID, accessHash, err := m.StorageChannel()
 	if err != nil {
 		return 0, 0, 0, err
@@ -54,14 +69,26 @@ func (m *ClientManager) CompleteUpload(ctx context.Context, fileID int64, totalP
 		Name:  fileName,
 	}
 
-	media := &tg.InputMediaUploadedDocument{
-		File:     inputFile,
-		MimeType: mimeType,
-		Attributes: []tg.DocumentAttributeClass{
-			&tg.DocumentAttributeFilename{
-				FileName: fileName,
-			},
+	attrs := []tg.DocumentAttributeClass{
+		&tg.DocumentAttributeFilename{
+			FileName: fileName,
 		},
+	}
+	if meta.Title != "" || meta.Performer != "" || meta.Duration > 0 {
+		audio := &tg.DocumentAttributeAudio{Duration: meta.Duration}
+		if meta.Title != "" {
+			audio.SetTitle(meta.Title)
+		}
+		if meta.Performer != "" {
+			audio.SetPerformer(meta.Performer)
+		}
+		attrs = append([]tg.DocumentAttributeClass{audio}, attrs...)
+	}
+
+	media := &tg.InputMediaUploadedDocument{
+		File:       inputFile,
+		MimeType:   mimeType,
+		Attributes: attrs,
 	}
 
 	randomID := GenerateRandomID()

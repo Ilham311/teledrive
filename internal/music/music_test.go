@@ -80,9 +80,15 @@ func TestSafeFSName(t *testing.T) {
 		"Lil Nas X":        "Lil Nas X",
 		"Tiesto (Live)":    "Tiesto (Live)",
 		"a\nb":             "a b",
-		"日本語":              "",
+		"日本語":              "日本語",
 		"":                 "",
 		"a:b\\c*d?e\"f<g>": "abcdefg",
+		// Punctuation that is legal in a name must survive: dropping it turned
+		// "Earth, Wind & Fire" into "Earth Wind  Fire".
+		"Earth, Wind & Fire": "Earth, Wind & Fire",
+		"AC/DC & Co":         "ACDC & Co",
+		// A trailing dot/space is not addressable on Windows.
+		"Name. ": "Name",
 	}
 	for in, want := range cases {
 		if got := safeFSName(in); got != want {
@@ -299,5 +305,64 @@ func TestEnsureSchemaUpgrade(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("next_attempt_at columns = %d, want 1", count)
+	}
+}
+
+// A private-chat message (UpdateShortMessage) is how most people share a link.
+// gotd converts these on its dispatcher path, but the handler is also reached
+// with the raw short update; missing that branch made the autopilot report
+// "on" in the dashboard while never enqueuing anything.
+func TestMessagesOfShortUpdates(t *testing.T) {
+	private := &tg.UpdateShortMessage{ID: 1, UserID: 42,
+		Message: "https://open.spotify.com/track/abc"}
+	if got := messagesOf(private); len(got) != 1 || got[0].Message != private.Message {
+		t.Fatalf("UpdateShortMessage not surfaced: %+v", got)
+	}
+	if _, ok := messagesOf(private)[0].PeerID.(*tg.PeerUser); !ok {
+		t.Fatalf("peer lost: %+v", messagesOf(private)[0].PeerID)
+	}
+
+	group := &tg.UpdateShortChatMessage{ID: 2, ChatID: 99, FromID: 7,
+		Message: "https://tidal.com/browse/album/42"}
+	if got := messagesOf(group); len(got) != 1 || got[0].Message != group.Message {
+		t.Fatalf("UpdateShortChatMessage not surfaced: %+v", got)
+	}
+
+	// The batch form still works.
+	batch := &tg.Updates{Updates: []tg.UpdateClass{
+		&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 3, Message: "https://deezer.com/track/1"}},
+	}}
+	if got := messagesOf(batch); len(got) != 1 {
+		t.Fatalf("Updates batch = %d messages, want 1", len(got))
+	}
+
+	// A service message carries no text and must not add an empty entry.
+	svc := &tg.Updates{Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.MessageService{ID: 4}},
+	}}
+	if got := messagesOf(svc); len(got) != 0 {
+		t.Fatalf("service message surfaced as %+v", got)
+	}
+}
+
+// The engine tags with "performer" (mapped to ARTIST/TPE1). Reading "artist"
+// first meant a provider that only set performer lost the artist.
+func TestStringsFromTagsPerformerFirst(t *testing.T) {
+	raw := json.RawMessage(`{"performer":"Raim Laode","album":"X","title":"iqro'"}`)
+	artist, album, title := stringsFromTags(raw)
+	if artist != "Raim Laode" || album != "X" || title != "iqro'" {
+		t.Fatalf("got %q/%q/%q", artist, album, title)
+	}
+	// albumartist wins for the folder; a guest credit is dropped from performer.
+	if got := artistFolderName(json.RawMessage(`{"performer":"Ravyn Lenae, Rex Orange County","albumartist":"Ravyn Lenae"}`)); got != "Ravyn Lenae" {
+		t.Fatalf("albumartist folder = %q", got)
+	}
+	if got := artistFolderName(json.RawMessage(`{"performer":"A feat. B"}`)); got != "A" {
+		t.Fatalf("feat. folder = %q, want A", got)
+	}
+	// A band name keeps its punctuation: splitting on ',' or '&' here would
+	// file "Earth, Wind & Fire" under "Earth".
+	if got := artistFolderName(json.RawMessage(`{"performer":"Earth, Wind & Fire"}`)); got != "Earth, Wind & Fire" {
+		t.Fatalf("band folder = %q", got)
 	}
 }

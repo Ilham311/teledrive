@@ -68,7 +68,7 @@ func (s *Store) CreateJob(ctx context.Context, url, source string) (*Job, error)
 	if err == nil && existing != nil {
 		return existing, nil
 	}
-	res, err := s.DB.Exec(`INSERT INTO music_jobs (url, source, status) VALUES (?, ?, 'queued')`,
+	res, err := s.Exec(`INSERT INTO music_jobs (url, source, status) VALUES (?, ?, 'queued')`,
 		url, source)
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func (s *Store) CreateJob(ctx context.Context, url, source string) (*Job, error)
 // skipped until their next_attempt_at passes.
 func (s *Store) ClaimNext(ctx context.Context) (*Job, error) {
 	var id int64
-	err := s.DB.QueryRowContext(ctx,
+	err := s.QueryRowContext(ctx,
 		`SELECT id FROM music_jobs
 		 WHERE status = 'queued'
 		   AND (next_attempt_at = '' OR next_attempt_at <= CURRENT_TIMESTAMP)
@@ -96,7 +96,7 @@ func (s *Store) ClaimNext(ctx context.Context) (*Job, error) {
 		}
 		return nil, err
 	}
-	res, err := s.DB.ExecContext(ctx,
+	res, err := s.ExecContext(ctx,
 		`UPDATE music_jobs SET status='resolving', updated_at=CURRENT_TIMESTAMP WHERE id = ? AND status='queued'`, id)
 	if err != nil {
 		return nil, err
@@ -115,7 +115,7 @@ func (s *Store) Update(ctx context.Context, id int64, status, errMsg string, tra
 		b, _ := json.Marshal(trackIDs)
 		filesJSON = string(b)
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.ExecContext(ctx, `
 		UPDATE music_jobs SET
 			status = ?, error = ?, track_count = ?, bytes = ?,
 			track_ids = ?, updated_at = CURRENT_TIMESTAMP
@@ -128,7 +128,7 @@ func (s *Store) Update(ctx context.Context, id int64, status, errMsg string, tra
 // is not wasted, the job simply waits for the account to come online.
 func (s *Store) Postpone(ctx context.Context, id int64, delay time.Duration, note string) error {
 	next := time.Now().UTC().Add(delay).Format("2006-01-02 15:04:05")
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := s.ExecContext(ctx, `
 		UPDATE music_jobs SET
 			status = 'queued', error = ?, next_attempt_at = ?,
 			updated_at = CURRENT_TIMESTAMP
@@ -138,7 +138,7 @@ func (s *Store) Postpone(ctx context.Context, id int64, delay time.Duration, not
 
 // SetIdentity stores the resolved title/artist/album for display.
 func (s *Store) SetIdentity(ctx context.Context, id int64, title, artist, album string) error {
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.ExecContext(ctx,
 		`UPDATE music_jobs SET title=?, artist=?, album=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 		title, artist, album, id)
 	return err
@@ -148,7 +148,7 @@ func (s *Store) SetIdentity(ctx context.Context, id int64, title, artist, album 
 // attempt only; cleared when the job reaches a terminal state).
 func (s *Store) SetFilesJSON(ctx context.Context, id int64, paths []string) error {
 	b, _ := json.Marshal(paths)
-	_, err := s.DB.ExecContext(ctx,
+	_, err := s.ExecContext(ctx,
 		`UPDATE music_jobs SET files_json = ?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, string(b), id)
 	return err
 }
@@ -164,13 +164,13 @@ func (s *Store) LocalPaths(j *Job) []string {
 
 // FindQueuedByURL returns a job for this URL that has not finished yet.
 func (s *Store) FindQueuedByURL(ctx context.Context, url string) (*Job, error) {
-	row := s.DB.QueryRowContext(ctx,
+	row := s.QueryRowContext(ctx,
 		`SELECT `+jobColumns+` FROM music_jobs WHERE url = ? AND status IN ('queued','resolving','downloading','uploading') ORDER BY id DESC LIMIT 1`, url)
 	return rowToJob(row)
 }
 
 func (s *Store) GetJob(ctx context.Context, id int64) (*Job, error) {
-	row := s.DB.QueryRowContext(ctx,
+	row := s.QueryRowContext(ctx,
 		`SELECT `+jobColumns+` FROM music_jobs WHERE id = ?`, id)
 	return rowToJob(row)
 }
@@ -180,7 +180,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]*Job, error) {
 	if limit <= 0 {
 		limit = 25
 	}
-	rows, err := s.DB.QueryContext(ctx,
+	rows, err := s.QueryContext(ctx,
 		`SELECT `+jobColumns+` FROM music_jobs ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -209,7 +209,7 @@ type Stats struct {
 
 func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 	st := &Stats{}
-	row := s.DB.QueryRowContext(ctx, `
+	row := s.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(status='queued'),0),
 			COALESCE(SUM(status IN ('resolving','downloading','uploading')),0),
@@ -225,7 +225,7 @@ func (s *Store) Stats(ctx context.Context) (*Stats, error) {
 // cutoff is compared as text because CURRENT_TIMESTAMP stores UTC text.
 func (s *Store) CleanupTerminal(ctx context.Context, maxAge time.Duration) (int64, error) {
 	cutoff := time.Now().UTC().Add(-maxAge).Format("2006-01-02 15:04:05")
-	res, err := s.DB.ExecContext(ctx,
+	res, err := s.ExecContext(ctx,
 		`DELETE FROM music_jobs WHERE status IN ('done','error') AND updated_at < ?`, cutoff)
 	if err != nil {
 		return 0, err
@@ -285,12 +285,12 @@ func (s *Store) SetAutoWatchPersistent(on bool) error {
 	if on {
 		val = "1"
 	}
-	return s.DB.SetSetting("music.autowatch", val)
+	return s.SetSetting("music.autowatch", val)
 }
 
 // AutoWatchPersistent reads the persisted toggle (-1 = never set).
 func (s *Store) AutoWatchPersistent() int {
-	val, err := s.DB.GetSetting("music.autowatch")
+	val, err := s.GetSetting("music.autowatch")
 	if err != nil {
 		return -1
 	}

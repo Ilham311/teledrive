@@ -9,7 +9,8 @@ Output: ONE JSON object on stdout:
          "name_hint": str,
          "tags": {...},                      # title/performer/album/isrc/... (strings/numbers only)
          "track_count": int,
-         "tracks":  [ {"path","name","mime","size","kind","quality"} ],
+         "tracks":  [ {"path","name","mime","size","kind","quality",
+                       "title","artist","album","duration"} ],
          "cleanup": {"files": [paths]}}
 
 Exit code 0 = a result was produced (read the JSON; ok may still be false
@@ -83,6 +84,57 @@ def _log(msg: str) -> None:
     print(f"td-music: {msg}", file=sys.stderr, flush=True)
 
 
+async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> list[tuple]:
+    """Give every item a readable filename and return (item, final basename).
+
+    Telegram takes a document's name from its path, so an unnamed file arrives
+    as `dl_a1b2c3.flac` and stays that way forever in the cloud. The engine's
+    own `_rename_items` names files "Artist - Title", which is right for a chat
+    upload but wrong here: files land in Music/<Artist>/, so the artist would
+    be repeated on every track.
+
+    So: "01 - Title.flac" for multi-track (album/playlist, where order matters),
+    "Title.flac" for a single track. The title is read back from the file after
+    tagging — the engine just wrote the authoritative one there.
+    """
+    from bot.core.text import safe_filename
+
+    out: list[tuple] = []
+    many = len(items) > 1
+    for i, it in enumerate(items):
+        path, ext = it["path"], it["ext"]
+        title = ""
+        if _is_audio(path):
+            try:
+                meta = await audio_meta(path)
+                title = str(meta.get("title") or "").strip()
+            except Exception as e:  # noqa: BLE001 - naming is cosmetic
+                _log(f"read title failed ({path}): {type(e).__name__}: {e}")
+        base = title or os.path.splitext(os.path.basename(path))[0]
+        # A provider's temporary name ("dl_a1b2c3") is not a title; prefer the
+        # resolved identity, then the track number alone rather than nothing.
+        if not base or base.startswith("dl_"):
+            base = fallback
+        # The engine already de-duplicates titles for collections; a track
+        # number is what makes an album sort correctly, so it leads the name.
+        if many:
+            base = f"{i + 1:02d} - {base}"
+        safe = safe_filename(base, ext, fallback="")
+        if safe:
+            dst = os.path.join(os.path.dirname(path), safe)
+            if dst != path and not os.path.exists(dst):
+                try:
+                    os.rename(path, dst)
+                    it["path"] = dst
+                    for j, old in enumerate(trash):
+                        if old == path:
+                            trash[j] = dst
+                except OSError as e:
+                    _log(f"rename failed ({path}): {e}")
+        out.append((it, os.path.basename(it["path"])))
+    return out
+
+
 def main() -> int:
     res = _result()
     if len(sys.argv) < 2:
@@ -109,11 +161,11 @@ def main() -> int:
         # parseable JSON result, not a bare traceback on stdout.
         import bot  # noqa: F401 - installs + pins the single asyncio loop
         from bot.domain.media.download import fetch_media
-        from bot.domain.media.tags import embed_tags
+        from bot.domain.media.meta import audio_meta
         from bot.pipeline.resolve import resolve_media
         from bot.pipeline.result import rotation_reset
         from bot.telegram.sender import (  # noqa: N812
-            _media_name, _prepare_items, _rename_items)
+            _media_name, _prepare_items, _tag_items)
 
         async def run() -> None:
             # Identity (best-effort) for the cloud folder layout Artist/Title.ext
@@ -139,7 +191,6 @@ def main() -> int:
             res["source"] = str(data.get("source") or source or "")
             tags = data.get("tags") or {}
             res["tags"] = _safe_tags(tags)
-            per_track = data.get("tags_per_track") or {}
             res["name_hint"] = res.get("name_hint") or _media_name(data)
 
             # Collect local files: already-present (collections download
@@ -175,36 +226,47 @@ def main() -> int:
             if not items:
                 res["error"] = "all downloaded files were invalid or over the size limit"
                 return
-            base_name = (str(data.get("caption") or "").split(" · ")[0]).strip() \
-                or res.get("name_hint") or "track"
-            _rename_items(items, trash, base_name)
 
-            # Embed title/artist/album/cover/lyrics. Tags are cosmetic: a
-            # failure keeps the file, it just ships untagged.
-            for it in items:
-                if not _is_audio(it["path"]):
-                    continue
-                own = per_track.get(os.path.basename(it["path"]))
-                if not own and tags:
-                    own = dict(tags)
-                if not own:
-                    continue
-                try:
-                    await embed_tags(it["path"], it["ext"], own, None, trash)
-                except Exception as e:  # noqa: BLE001 - tagging is cosmetic
-                    _log(f"tag embed failed: {type(e).__name__}: {e}")
+            # Use the engine's own pipeline order — prepare -> tag -> rename —
+            # instead of reimplementing it. Two things depend on that order:
+            #
+            #  * tags_per_track is keyed by the PRE-rename basename, so tagging
+            #    after the rename silently falls back to the album-level tag for
+            #    every track (that is how albums arrived with one shared tag).
+            #  * _tag_items, unlike a bare embed_tags call, also fetches and
+            #    embeds the cover art and the lyrics. Calling embed_tags directly
+            #    with cover=None is why every upload so far had zero pictures.
+            base_name = _media_name(data) or res.get("name_hint") or "track"
+            await _tag_items(items, trash, tags, data.get("tags_per_track") or None)
+
+            # TeleDrive files land in Music/<Artist>/, so repeating the artist
+            # in the filename ("Raim Laode - iqro'.flac" inside "Raim Laode/")
+            # is noise. Name each track after its own title, prefixed with the
+            # track number when it belongs to an album — the layout every player
+            # and every library tool expects.
+            renamed = await _name_tracks(items, trash, base_name)
+            res["name_hint"] = base_name
 
             quality = str(tags.get("quality_note") or data.get("quality_note") or "")
-            for it in items:
+            for it, name in renamed:
                 try:
                     size = os.path.getsize(it["path"])
                 except OSError:
                     continue
+                own = (data.get("tags_per_track") or {}).get(it.get("tag_key") or "") or tags
+                # The file on disk is the source of truth after tagging (the
+                # engine writes real title/artist there); read them back so the
+                # Telegram document carries a playable title/performer too.
+                meta = await audio_meta(it["path"]) if _is_audio(it["path"]) else {}
                 res["tracks"].append({
-                    "path": it["path"], "name": os.path.basename(it["path"]),
+                    "path": it["path"], "name": name,
                     "mime": _mime(it["path"]), "size": size,
                     "kind": "audio" if _is_audio(it["path"]) else "other",
-                    "quality": quality})
+                    "quality": quality,
+                    "title": str(meta.get("title") or own.get("title") or ""),
+                    "artist": str(meta.get("performer") or own.get("performer") or ""),
+                    "album": str(own.get("album") or ""),
+                    "duration": int(meta.get("duration") or 0)})
                 res["cleanup"]["files"].append(it["path"])
 
             res["track_count"] = len(res["tracks"])

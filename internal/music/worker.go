@@ -55,12 +55,16 @@ func NewWorker(store *Store, d *db.DB, mgr func() *telegram.ClientManager, limit
 }
 
 type engineTrack struct {
-	Path    string `json:"path"`
-	Name    string `json:"name"`
-	Mime    string `json:"mime"`
-	Size    int64  `json:"size"`
-	Kind    string `json:"kind"`
-	Quality string `json:"quality"`
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	Mime     string `json:"mime"`
+	Size     int64  `json:"size"`
+	Kind     string `json:"kind"`
+	Quality  string `json:"quality"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist"`
+	Album    string `json:"album"`
+	Duration int    `json:"duration"`
 }
 
 type engineResult struct {
@@ -209,7 +213,6 @@ func (w *Worker) process(ctx context.Context, job *Job) {
 		title = res.NameHint
 	}
 	_ = w.store.SetIdentity(ctx, job.ID, title, artist, album)
-
 	var total int64
 	paths := make([]string, 0, len(res.Tracks))
 	for _, t := range res.Tracks {
@@ -268,7 +271,7 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 		return nil, 0, 0, fmt.Errorf("storage channel not ready: Telegram is not linked")
 	}
 
-	artistDir := safeFSName(artist)
+	artistDir := artistFolderName(res.Tags)
 	root, err := w.getOrCreateFolder(ctx, "Music", nil)
 	if err != nil {
 		return nil, 0, 0, err
@@ -339,7 +342,8 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 		}
 		fh.Close()
 
-		msgID, docID, accessHash, err := w.client().CompleteUpload(ctx, tgFileID, totalParts, name, t.Mime)
+		msgID, docID, accessHash, err := w.client().CompleteUploadAudio(ctx, tgFileID, totalParts, name, t.Mime,
+			telegram.AudioMeta{Title: t.Title, Performer: t.Artist, Duration: t.Duration})
 		if err != nil {
 			return trackIDs, upCount, upBytes, fmt.Errorf("commit %s: %w", name, err)
 		}
@@ -385,29 +389,92 @@ func stringsFromTags(raw json.RawMessage) (artist, album, title string) {
 	if json.Unmarshal(raw, &tags) != nil {
 		return
 	}
-	artist, _ = tags["artist"].(string)
-	if artist == "" {
-		performer, _ := tags["performer"].(string)
-		artist = performer
+	// The engine's canonical key is "performer" (the writer maps it to ARTIST /
+	// TPE1 / ©ART); "artist" appears on some providers. Read both, performer
+	// first, so the two paths never disagree.
+	artist, _ = tags["performer"].(string)
+	if strings.TrimSpace(artist) == "" {
+		artist, _ = tags["artist"].(string)
 	}
 	album, _ = tags["album"].(string)
 	title, _ = tags["title"].(string)
 	return
 }
 
-// safeFSName keeps only characters that are safe in folder/file names.
+// artistFolderName picks the folder a track is filed under.
+//
+// Multi-artist tags are common ("Ravyn Lenae, Rex Orange County" for a
+// feature, "Earth, Wind & Fire" for a band), and using the raw string as a
+// folder both splits one artist's library across near-duplicate folders and
+// produces unwieldy names. The library convention — and what Picard, beets and
+// every player use — is the ALBUM artist for the folder and the track artist
+// for the file. So prefer albumartist, then the artist with only a guest
+// credit ("feat.") removed.
+//
+// Splitting on "&" or "," is deliberately NOT done: those characters appear in
+// real band names, and "Earth, Wind & Fire" must not become "Earth".
+func artistFolderName(tags json.RawMessage) string {
+	artist, albumArtist := readArtistTags(tags)
+	if a := safeFSName(albumArtist); a != "" {
+		return a
+	}
+	artist = strings.TrimSpace(artist)
+	for _, sep := range []string{" feat.", " feat ", " ft.", " ft ", " featuring "} {
+		if i := strings.Index(strings.ToLower(artist), sep); i > 0 {
+			artist = artist[:i]
+			break
+		}
+	}
+	return safeFSName(artist)
+}
+
+// readArtistTags returns (artist/performer, albumartist) from the engine tags.
+func readArtistTags(raw json.RawMessage) (artist, albumArtist string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var tags map[string]any
+	if json.Unmarshal(raw, &tags) != nil {
+		return "", ""
+	}
+	for _, k := range []string{"performer", "artist"} {
+		if v, _ := tags[k].(string); strings.TrimSpace(v) != "" {
+			artist = v
+			break
+		}
+	}
+	albumArtist, _ = tags["albumartist"].(string)
+	if strings.TrimSpace(albumArtist) == "" {
+		albumArtist, _ = tags["album_artist"].(string)
+	}
+	return strings.TrimSpace(artist), strings.TrimSpace(albumArtist)
+}
+
+// safeFSName makes a string usable as a file or folder name.
+//
+// It removes only what a filesystem or the UI cannot carry — path separators,
+// the Windows-reserved punctuation, and control characters — and keeps
+// everything else, including non-ASCII text. The previous version whitelisted
+// ASCII letters, which silently emptied any Japanese, Korean, Cyrillic or
+// Arabic artist name; those tracks then fell back to the Music/ root (or to
+// an empty name) instead of their own folder.
 func safeFSName(s string) string {
-	s = strings.ReplaceAll(s, "\n", " ")
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case strings.ContainsRune(" -_.()", r):
+		case r < 0x20 || r == 0x7f:
+			b.WriteRune(' ') // control char: collapse to a space
+		case r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' ||
+			r == '"' || r == '<' || r == '>' || r == '|':
+			// Reserved on Windows and/or a path separator: dropped.
+		default:
 			b.WriteRune(r)
 		}
 	}
-	out := strings.TrimSpace(b.String())
+	// Collapse runs of spaces, then trim dots and spaces from both ends: a
+	// trailing dot or space is not addressable on Windows.
+	out := strings.Join(strings.Fields(b.String()), " ")
+	out = strings.Trim(out, " .")
 	if out == "" {
 		return ""
 	}

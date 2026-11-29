@@ -266,3 +266,49 @@ func TestDeleteSettingAndPurgeAllData(t *testing.T) {
 }
 
 
+
+// A snapshot restore replaces the database file and then calls Reopen. Every
+// component holds the same *DB, so Reopen must make that existing value serve
+// the new file — before this, the handle was closed and replaced in one struct
+// only, which left the music store and the Telegram session storage answering
+// "sql: database is closed" until the process restarted.
+func TestDB_ReopenKeepsExistingValueUsable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	database, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	if err := database.SetSetting("marker", "before"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := database.Reopen(); err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+
+	// The same *DB value must still work after the swap.
+	got, err := database.GetSetting("marker")
+	if err != nil {
+		t.Fatalf("read after reopen: %v", err)
+	}
+	if got != "before" {
+		t.Fatalf("marker = %q, want before", got)
+	}
+	if err := database.SetSetting("marker", "after"); err != nil {
+		t.Fatalf("write after reopen: %v", err)
+	}
+
+	_ = database.Close()
+	if _, err := database.GetSetting("marker"); err == nil {
+		t.Fatal("query on a closed database must fail")
+	}
+	if err := database.Reopen(); err != nil {
+		t.Fatalf("reopen after close: %v", err)
+	}
+	if got, err := database.GetSetting("marker"); err != nil || got != "after" {
+		t.Fatalf("after reopen: %q err=%v", got, err)
+	}
+}
