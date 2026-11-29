@@ -33,6 +33,9 @@ func setupMusic(ctx context.Context, cfg *app.Config, database *db.DB,
 		return nil, nil
 	}
 	store := music.NewStore(database)
+	// Upgrades: record already-finished jobs in the permanent dedupe tables so
+	// discovery never downloads them again.
+	store.BackfillSeenFromDone(ctx)
 
 	// A persisted Web UI toggle wins over the env default so restarts keep
 	// the operator's last choice.

@@ -81,15 +81,20 @@ func (s *Store) CreateJob(ctx context.Context, url, source string) (*Job, error)
 }
 
 // ClaimNext takes the oldest claimable queued job and marks it resolving
-// atomically. Jobs postponed while the Telegram account was unavailable are
-// skipped until their next_attempt_at passes.
+// atomically. Manual/chat submissions always jump ahead of background
+// autopilot/discovery jobs so pasting a link never waits behind the crawler.
+// Jobs postponed while the Telegram account was unavailable are skipped until
+// their next_attempt_at passes.
 func (s *Store) ClaimNext(ctx context.Context) (*Job, error) {
 	var id int64
 	err := s.QueryRowContext(ctx,
 		`SELECT id FROM music_jobs
 		 WHERE status = 'queued'
 		   AND (next_attempt_at = '' OR next_attempt_at <= CURRENT_TIMESTAMP)
-		 ORDER BY id ASC LIMIT 1`).Scan(&id)
+		 ORDER BY
+		   CASE WHEN source IN ('web','telegram','api') THEN 0 ELSE 1 END ASC,
+		   id ASC
+		 LIMIT 1`).Scan(&id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -105,6 +110,28 @@ func (s *Store) ClaimNext(ctx context.Context) (*Job, error) {
 		return s.ClaimNext(ctx)
 	}
 	return s.GetJob(ctx, id)
+}
+
+// RecoverInFlight resets jobs left in 'resolving'/'downloading'/'uploading'
+// after an abrupt restart or redeploy back to 'queued' so they don't stay
+// stuck as active forever.
+func (s *Store) RecoverInFlight(ctx context.Context) (int64, error) {
+	res, err := s.ExecContext(ctx,
+		`UPDATE music_jobs
+		 SET status = 'queued', error = '', next_attempt_at = '', updated_at = CURRENT_TIMESTAMP
+		 WHERE status IN ('resolving','downloading','uploading')`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// QueueDepth returns how many jobs are currently waiting or in-flight.
+func (s *Store) QueueDepth(ctx context.Context) int {
+	var n int
+	_ = s.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM music_jobs WHERE status IN ('queued','resolving','downloading','uploading')`).Scan(&n)
+	return n
 }
 
 // Update sets progress fields on a job. files may be nil to leave local
@@ -266,6 +293,32 @@ func EnsureSchema(database *db.DB) error {
 			url TEXT PRIMARY KEY,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
+		-- Permanent track-level dedupe by normalized "artist|title" and ISRC so
+		-- the same song appearing in multiple charts, albums, and playlists is
+		-- never downloaded twice.
+		CREATE TABLE IF NOT EXISTS music_seen_tracks (
+			song_key TEXT PRIMARY KEY,
+			isrc TEXT NOT NULL DEFAULT '',
+			url TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'done',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_music_seen_tracks_isrc ON music_seen_tracks(isrc);
+		-- Persistent BFS frontier of discovered artists for 24/7 autonomous
+		-- music graph crawling (top tracks -> albums -> related artists).
+		CREATE TABLE IF NOT EXISTS music_crawl_artists (
+			artist_id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			crawled INTEGER NOT NULL DEFAULT 0,
+			discovered_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_music_crawl_artists_pending ON music_crawl_artists(crawled, discovered_at);
+		-- Operator-added search topics / genres / artist queries for discovery.
+		CREATE TABLE IF NOT EXISTS music_topics (
+			topic TEXT PRIMARY KEY,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
 	`)
 	if err != nil {
 		return err
@@ -365,5 +418,234 @@ func (s DBSeeds) List() []string {
 
 func (s DBSeeds) Remove(ctx context.Context, url string) error {
 	_, err := s.Store.ExecContext(ctx, `DELETE FROM music_seeds WHERE url = ?`, url)
+	return err
+}
+
+// SetAutoDiscoverPersistent stores the 24/7 autonomous crawler toggle.
+func (s *Store) SetAutoDiscoverPersistent(on bool) error {
+	val := "0"
+	if on {
+		val = "1"
+	}
+	return s.SetSetting("music.autodiscover", val)
+}
+
+// AutoDiscoverPersistent reads the persisted crawler toggle (-1 = never set).
+func (s *Store) AutoDiscoverPersistent() int {
+	val, err := s.GetSetting("music.autodiscover")
+	if err != nil {
+		return -1
+	}
+	switch val {
+	case "1":
+		return 1
+	case "0":
+		return 0
+	}
+	return -1
+}
+
+// NormalizeSongKey canonicalizes (artist, title) into a stable dedupe key so
+// "The Weeknd - Blinding Lights (Official Audio)" and "The Weeknd - Blinding Lights"
+// collapse to the same key across charts, albums, and playlists.
+func NormalizeSongKey(artist, title string) string {
+	clean := func(in string) string {
+		in = strings.ToLower(strings.TrimSpace(in))
+		// Strip common edition/parenthetical noise that varies between charts & albums.
+		for _, marker := range []string{" (feat.", " [feat.", " feat.", " ft.", " (official", " [official"} {
+			if i := strings.Index(in, marker); i > 0 {
+				in = in[:i]
+			}
+		}
+		var b strings.Builder
+		for _, r := range in {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 0x7f {
+				b.WriteRune(r)
+			} else if r == ' ' {
+				b.WriteRune(' ')
+			}
+		}
+		return strings.Join(strings.Fields(b.String()), " ")
+	}
+	a := clean(artist)
+	t := clean(title)
+	if t == "" {
+		return ""
+	}
+	if a == "" {
+		return t
+	}
+	return a + "|" + t
+}
+
+// MarkTrackSeen records a song by normalized artist|title and optional ISRC.
+func (s *Store) MarkTrackSeen(ctx context.Context, songKey, isrc, url, status string) error {
+	if status == "" {
+		status = "done"
+	}
+	if songKey != "" {
+		_, err := s.ExecContext(ctx,
+			`INSERT INTO music_seen_tracks (song_key, isrc, url, status)
+			 VALUES (?, ?, ?, ?)
+			 ON CONFLICT(song_key) DO UPDATE SET
+			   isrc = CASE WHEN excluded.isrc != '' THEN excluded.isrc ELSE music_seen_tracks.isrc END,
+			   status = CASE WHEN excluded.status = 'done' THEN 'done' ELSE music_seen_tracks.status END`,
+			songKey, strings.ToUpper(strings.TrimSpace(isrc)), url, status)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// IsTrackSeen reports whether a track was already backed up or skipped, matching
+// either URL, normalized songKey, or ISRC.
+func (s *Store) IsTrackSeen(ctx context.Context, url, songKey, isrc string) bool {
+	if url != "" && s.IsBackedUp(ctx, url) {
+		return true
+	}
+	var n int
+	if songKey != "" {
+		if err := s.QueryRowContext(ctx,
+			`SELECT COUNT(1) FROM music_seen_tracks WHERE song_key = ?`, songKey).Scan(&n); err == nil && n > 0 {
+			return true
+		}
+	}
+	isrc = strings.ToUpper(strings.TrimSpace(isrc))
+	if isrc != "" {
+		if err := s.QueryRowContext(ctx,
+			`SELECT COUNT(1) FROM music_seen_tracks WHERE isrc = ?`, isrc).Scan(&n); err == nil && n > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// SeenTracksCount returns how many unique songs are permanently tracked.
+func (s *Store) SeenTracksCount(ctx context.Context) int {
+	var n int
+	_ = s.QueryRowContext(ctx, `SELECT COUNT(1) FROM music_seen_tracks WHERE status = 'done'`).Scan(&n)
+	return n
+}
+
+// BackfillSeenFromDone ensures existing completed jobs are recorded in
+// music_seen and music_seen_tracks so upgrades never re-download old songs.
+func (s *Store) BackfillSeenFromDone(ctx context.Context) {
+	rows, err := s.QueryContext(ctx, `SELECT url, artist, title FROM music_jobs WHERE status = 'done'`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u, artist, title string
+		if rows.Scan(&u, &artist, &title) != nil {
+			continue
+		}
+		if u != "" {
+			_ = s.MarkBackedUp(ctx, u)
+		}
+		if key := NormalizeSongKey(artist, title); key != "" {
+			_ = s.MarkTrackSeen(ctx, key, "", u, "done")
+		}
+	}
+}
+
+// CrawlArtist is one artist node in the autonomous discovery graph.
+type CrawlArtist struct {
+	ID   int64
+	Name string
+}
+
+// AddCrawlArtist inserts a newly discovered artist into the BFS frontier.
+func (s *Store) AddCrawlArtist(ctx context.Context, artistID int64, name, source string) error {
+	if artistID <= 0 {
+		return nil
+	}
+	_, err := s.ExecContext(ctx,
+		`INSERT INTO music_crawl_artists (artist_id, name, source, crawled)
+		 VALUES (?, ?, ?, 0)
+		 ON CONFLICT(artist_id) DO NOTHING`,
+		artistID, strings.TrimSpace(name), source)
+	return err
+}
+
+// NextUncrawledArtist pops the oldest artist that has not been expanded yet.
+func (s *Store) NextUncrawledArtist(ctx context.Context) (*CrawlArtist, error) {
+	var a CrawlArtist
+	err := s.QueryRowContext(ctx,
+		`SELECT artist_id, name FROM music_crawl_artists
+		 WHERE crawled = 0
+		 ORDER BY discovered_at ASC, artist_id ASC
+		 LIMIT 1`).Scan(&a.ID, &a.Name)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+// MarkArtistCrawled marks an artist as expanded (top tracks + albums + related).
+func (s *Store) MarkArtistCrawled(ctx context.Context, artistID int64) error {
+	_, err := s.ExecContext(ctx,
+		`UPDATE music_crawl_artists SET crawled = 1 WHERE artist_id = ?`, artistID)
+	return err
+}
+
+// ResetCrawledArtists marks all artists uncrawled again (only hit if the entire
+// discovered graph is exhausted, so new albums/releases get picked up).
+func (s *Store) ResetCrawledArtists(ctx context.Context) error {
+	_, err := s.ExecContext(ctx, `UPDATE music_crawl_artists SET crawled = 0`)
+	return err
+}
+
+// CrawlStats summarizes the autonomous crawler's graph frontier.
+type CrawlStats struct {
+	ArtistsDiscovered int `json:"artists_discovered"`
+	ArtistsCrawled    int `json:"artists_crawled"`
+	SeenTracks        int `json:"seen_tracks"`
+}
+
+func (s *Store) CrawlStats(ctx context.Context) CrawlStats {
+	var st CrawlStats
+	_ = s.QueryRowContext(ctx,
+		`SELECT COUNT(1), COALESCE(SUM(crawled = 1), 0) FROM music_crawl_artists`).
+		Scan(&st.ArtistsDiscovered, &st.ArtistsCrawled)
+	st.SeenTracks = s.SeenTracksCount(ctx)
+	return st
+}
+
+// AddTopic persists an operator-added discovery query (genre, artist, mood).
+func (s *Store) AddTopic(ctx context.Context, topic string) error {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		return nil
+	}
+	_, err := s.ExecContext(ctx,
+		`INSERT INTO music_topics (topic) VALUES (?) ON CONFLICT(topic) DO NOTHING`, topic)
+	return err
+}
+
+// ListTopics returns all operator-added discovery topics.
+func (s *Store) ListTopics() []string {
+	rows, err := s.Query(`SELECT topic FROM music_topics ORDER BY created_at DESC`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if rows.Scan(&t) == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// RemoveTopic removes a custom discovery topic.
+func (s *Store) RemoveTopic(ctx context.Context, topic string) error {
+	_, err := s.ExecContext(ctx, `DELETE FROM music_topics WHERE topic = ?`, strings.TrimSpace(topic))
 	return err
 }

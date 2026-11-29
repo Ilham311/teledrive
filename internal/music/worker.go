@@ -64,6 +64,8 @@ type engineTrack struct {
 	Title    string `json:"title"`
 	Artist   string `json:"artist"`
 	Album    string `json:"album"`
+	ISRC     string `json:"isrc"`
+	Thumb    string `json:"thumb"`
 	Duration int    `json:"duration"`
 }
 
@@ -153,6 +155,11 @@ func (w *Worker) Start(ctx context.Context) {
 		return
 	}
 	w.running = true
+	// A redeploy kills the process mid-job; those rows would otherwise stay
+	// "active" forever and never be retried.
+	if n, err := w.store.RecoverInFlight(ctx); err == nil && n > 0 {
+		slog.Info("music: re-queued jobs interrupted by a restart", "jobs", n)
+	}
 	go func() {
 		defer func() {
 			w.mu.Lock()
@@ -352,6 +359,11 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 		fileID := db.GenerateID()
 		tgFileID := telegram.GenerateRandomID()
 		encKey, encIV := crypto.DeriveFileStreamKeyAndIV(w.cfg.SecretKey, fileID)
+		// Music is stored in plain form by default: Telegram's own players
+		// play the stored bytes as-is, so an AES-CTR body is silence there
+		// (only the TeleDrive web, which decrypts, could play it).
+		encrypt := w.cfg.Encrypt
+		small := fi.Size() <= telegram.BigFileThreshold
 
 		fh, err := os.Open(t.Path)
 		if err != nil {
@@ -366,13 +378,17 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 			}
 			n, rerr := io.ReadFull(fh, buf)
 			if n > 0 {
-				off := int64(partIndex) * int64(telegram.PartSize)
-				enc, eerr := crypto.TransformBytes(buf[:n], encKey, encIV, off)
-				if eerr != nil {
-					fh.Close()
-					return trackIDs, upCount, upBytes, fmt.Errorf("encrypt part %d: %w", partIndex, eerr)
+				body := buf[:n]
+				if encrypt {
+					off := int64(partIndex) * int64(telegram.PartSize)
+					enc, eerr := crypto.TransformBytes(buf[:n], encKey, encIV, off)
+					if eerr != nil {
+						fh.Close()
+						return trackIDs, upCount, upBytes, fmt.Errorf("encrypt part %d: %w", partIndex, eerr)
+					}
+					body = enc
 				}
-				if perr := w.client().UploadPart(ctx, tgFileID, partIndex, totalParts, enc, w.limiter); perr != nil {
+				if perr := w.client().UploadPartAuto(ctx, tgFileID, partIndex, totalParts, !small, body, w.limiter); perr != nil {
 					fh.Close()
 					return trackIDs, upCount, upBytes, fmt.Errorf("upload part %d of %s: %w", partIndex+1, name, perr)
 				}
@@ -392,19 +408,30 @@ func (w *Worker) uploadTracks(ctx context.Context, res *engineResult, artist, ti
 		}
 		fh.Close()
 
-		msgID, docID, accessHash, err := w.client().CompleteUploadAudio(ctx, tgFileID, totalParts, name, t.Mime,
-			telegram.AudioMeta{Title: t.Title, Performer: t.Artist, Duration: t.Duration})
+		meta := telegram.AudioMeta{SmallFile: small}
+		if t.Kind == "audio" {
+			meta.Title, meta.Performer, meta.Duration = t.Title, t.Artist, t.Duration
+			if t.Thumb != "" {
+				if b, terr := os.ReadFile(t.Thumb); terr == nil && len(b) <= telegram.PartSize {
+					meta.Thumb = b
+				}
+			}
+		}
+		msgID, docID, accessHash, err := w.client().CompleteUploadAudio(ctx, tgFileID, totalParts, name, t.Mime, meta, w.limiter)
 		if err != nil {
 			return trackIDs, upCount, upBytes, fmt.Errorf("commit %s: %w", name, err)
 		}
 
 		file, err := w.db.CreateFileWithID(fileID, &target.ID, name, fi.Size(), t.Mime,
-			msgID, fmt.Sprintf("%d", docID), fmt.Sprintf("%d", accessHash), "", 1)
+			msgID, fmt.Sprintf("%d", docID), fmt.Sprintf("%d", accessHash), "", boolInt(encrypt))
 		if err != nil {
 			return trackIDs, upCount, upBytes, fmt.Errorf("record %s: %w", name, err)
 		}
 		trackIDs = append(trackIDs, file.ID)
 		upCount++
+		if t.Kind == "audio" {
+			_ = w.store.MarkTrackSeen(ctx, NormalizeSongKey(t.Artist, t.Title), t.ISRC, "", "done")
+		}
 		slog.Info("music: uploaded", "name", name, "size", fi.Size(), "quality", t.Quality, "source", res.Source)
 	}
 
@@ -662,4 +689,11 @@ func (w *Worker) ready() bool {
 	}
 	_, _, err := c.StorageChannel()
 	return err == nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

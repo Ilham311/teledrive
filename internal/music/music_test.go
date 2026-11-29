@@ -470,3 +470,35 @@ func TestDiscoverySweep(t *testing.T) {
 		t.Fatalf("backed up count = %d, want 1", n)
 	}
 }
+
+// The same song reaches the queue from charts, albums and playlists under
+// different URLs; the song key collapses them so it is fetched once.
+func TestSongKeyDedupe(t *testing.T) {
+	a := NormalizeSongKey("The Weeknd", "Blinding Lights")
+	b := NormalizeSongKey("the weeknd", "Blinding Lights (Official Audio)")
+	if a == "" || a != b {
+		t.Fatalf("keys differ: %q vs %q", a, b)
+	}
+	if NormalizeSongKey("A", "") != "" {
+		t.Fatal("empty title must give empty key")
+	}
+	database, err := db.Open(filepath.Join(t.TempDir(), "k.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if err := EnsureSchema(database); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(database)
+	ctx := context.Background()
+	if s.IsTrackSeen(ctx, "", a, "") {
+		t.Fatal("seen before marking")
+	}
+	if err := s.MarkTrackSeen(ctx, a, "usug11904206", "", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsTrackSeen(ctx, "", b, "") || !s.IsTrackSeen(ctx, "", "", "USUG11904206") {
+		t.Fatal("song key / ISRC lookup failed")
+	}
+}

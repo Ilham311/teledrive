@@ -15,6 +15,10 @@ import (
 const (
 	// PartSize is 512 KB, the optimal and maximum part size for MTProto upload.saveBigFilePart.
 	PartSize = 512 * 1024
+
+	// BigFileThreshold is 10 MB: MTProto uses upload.saveFilePart + InputFile
+	// for files <= 10 MB and upload.saveBigFilePart + InputFileBig above it.
+	BigFileThreshold = 10 * 1024 * 1024
 )
 
 // GenerateRandomID generates a 63-bit random int64 for Telegram file IDs.
@@ -23,7 +27,7 @@ func GenerateRandomID() int64 {
 	return n.Int64()
 }
 
-// UploadPart uploads a single 512 KB part to Telegram with FloodWait backoff.
+// UploadPart uploads a single 512 KB part to Telegram using saveBigFilePart with FloodWait backoff.
 func (m *ClientManager) UploadPart(ctx context.Context, fileID int64, partIndex int, totalParts int, data []byte, limiter *SafeLimiter) error {
 	return limiter.ExecuteWithFloodWait(ctx, func() error {
 		_, err := m.api.UploadSaveBigFilePart(ctx, &tg.UploadSaveBigFilePartRequest{
@@ -36,32 +40,52 @@ func (m *ClientManager) UploadPart(ctx context.Context, fileID int64, partIndex 
 	})
 }
 
+// UploadPartSmall uploads a single part for files <= 10 MB (and thumbnails)
+// using MTProto's upload.saveFilePart.
+func (m *ClientManager) UploadPartSmall(ctx context.Context, fileID int64, partIndex int, data []byte, limiter *SafeLimiter) error {
+	return limiter.ExecuteWithFloodWait(ctx, func() error {
+		_, err := m.api.UploadSaveFilePart(ctx, &tg.UploadSaveFilePartRequest{
+			FileID:   fileID,
+			FilePart: partIndex,
+			Bytes:    data,
+		})
+		return err
+	})
+}
+
+// UploadPartAuto dispatches to saveBigFilePart (> 10 MB) or saveFilePart (<= 10 MB).
+func (m *ClientManager) UploadPartAuto(ctx context.Context, fileID int64, partIndex, totalParts int, isBig bool, data []byte, limiter *SafeLimiter) error {
+	if isBig {
+		return m.UploadPart(ctx, fileID, partIndex, totalParts, data, limiter)
+	}
+	return m.UploadPartSmall(ctx, fileID, partIndex, data, limiter)
+}
+
 // CompleteUpload commits uploaded parts as a document message in the Storage Channel.
 func (m *ClientManager) CompleteUpload(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string) (int, int64, int64, error) {
-	return m.CompleteUploadAudio(ctx, fileID, totalParts, fileName, mimeType, AudioMeta{})
+	return m.CompleteUploadAudio(ctx, fileID, totalParts, fileName, mimeType, AudioMeta{}, nil)
 }
 
 // AudioMeta carries the identity a music file should keep inside Telegram.
 // Without it every track is stored as an anonymous blob: no title, no artist,
-// no duration, so a Telegram client shows the filename and cannot seek.
+// no duration, no cover thumbnail.
 type AudioMeta struct {
 	Title     string
 	Performer string
-	Duration  int // seconds
+	Duration  int    // seconds
+	Caption   string // optional message text under the audio bubble
+	Thumb     []byte // optional JPEG thumbnail (< 512 KB) for cover art in Telegram
+	SmallFile bool   // true when parts were uploaded via UploadSaveFilePart (<= 10 MB)
 }
 
-// CompleteUploadAudio is CompleteUpload plus the attributes that make Telegram
-// treat the file as a playable song rather than a generic document.
+// CompleteUploadAudio is CompleteUpload plus the attributes, thumbnail, and
+// caption that make Telegram treat the file as a playable song with artwork
+// rather than a generic document.
 //
-// Two attributes matter, and for different reasons:
-//
-//   - documentAttributeAudio: this is what routes the file into Telegram's audio
-//     player. A document without it is an attachment — visible but not playable,
-//     which is exactly the "songs are silent / can't be played" symptom.
-// documentAttributeVideo is deliberately NOT added: it reclassifies an
-// audio-only file as video, and the mobile clients then hand it to the video
-// player, which cannot play it — visible as a song that never starts.
-func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string, meta AudioMeta) (int, int64, int64, error) {
+// Important: documentAttributeVideo is deliberately NOT added — it reclassifies
+// an audio-only file as video, which makes mobile clients hand it to the video
+// player and fail to play it.
+func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, totalParts int, fileName, mimeType string, meta AudioMeta, limiter *SafeLimiter) (int, int64, int64, error) {
 	channelID, accessHash, err := m.StorageChannel()
 	if err != nil {
 		return 0, 0, 0, err
@@ -72,10 +96,19 @@ func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, t
 		AccessHash: accessHash,
 	}
 
-	var inputFile tg.InputFileClass = &tg.InputFileBig{
-		ID:    fileID,
-		Parts: totalParts,
-		Name:  fileName,
+	var inputFile tg.InputFileClass
+	if meta.SmallFile {
+		inputFile = &tg.InputFile{
+			ID:    fileID,
+			Parts: totalParts,
+			Name:  fileName,
+		}
+	} else {
+		inputFile = &tg.InputFileBig{
+			ID:    fileID,
+			Parts: totalParts,
+			Name:  fileName,
+		}
 	}
 
 	attrs := []tg.DocumentAttributeClass{
@@ -101,13 +134,46 @@ func (m *ClientManager) CompleteUploadAudio(ctx context.Context, fileID int64, t
 		Attributes: attrs,
 	}
 
+	// Upload cover art thumbnail (best-effort: a thumbnail failure never fails
+	// the song upload itself).
+	if len(meta.Thumb) > 0 && len(meta.Thumb) <= PartSize {
+		thumbID := GenerateRandomID()
+		var terr error
+		if limiter != nil {
+			terr = m.UploadPartSmall(ctx, thumbID, 0, meta.Thumb, limiter)
+		} else {
+			_, terr = m.api.UploadSaveFilePart(ctx, &tg.UploadSaveFilePartRequest{
+				FileID:   thumbID,
+				FilePart: 0,
+				Bytes:    meta.Thumb,
+			})
+		}
+		if terr == nil {
+			media.SetThumb(&tg.InputFile{
+				ID:    thumbID,
+				Parts: 1,
+				Name:  "thumb.jpg",
+			})
+		}
+	}
+
 	randomID := GenerateRandomID()
-	updates, err := m.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
-		Peer:     peer,
-		Media:    media,
-		Message:  "",
-		RandomID: randomID,
-	})
+	var updates tg.UpdatesClass
+	sendFn := func() error {
+		var serr error
+		updates, serr = m.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+			Peer:     peer,
+			Media:    media,
+			Message:  meta.Caption,
+			RandomID: randomID,
+		})
+		return serr
+	}
+	if limiter != nil {
+		err = limiter.ExecuteWithFloodWait(ctx, sendFn)
+	} else {
+		err = sendFn()
+	}
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("send media to storage channel: %w", err)
 	}
@@ -201,4 +267,3 @@ func parseMessageDocument(msg *tg.Message) (int, int64, int64, error) {
 	}
 	return 0, 0, 0, fmt.Errorf("message did not contain a document media object")
 }
-

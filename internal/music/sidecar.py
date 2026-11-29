@@ -104,35 +104,35 @@ def _log(msg: str) -> None:
     print(f"td-music: {msg}", file=sys.stderr, flush=True)
 
 
-async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> list[tuple]:
-    """Give every item a readable filename and return (item, final basename).
+def _name_tracks(items: list[dict], trash: list[str], fallback: str,
+                 per_track: dict | None = None, common_tags: dict | None = None) -> list[tuple]:
+    """Give every item a clean, human-readable filename and return (item, basename).
 
-    Telegram takes a document's name from its path, so an unnamed file arrives
-    as `dl_a1b2c3.flac` and stays that way forever in the cloud. The engine's
-    own `_rename_items` names files "Artist - Title", which is right for a chat
-    upload but wrong here: files land in Music/<Artist>/, so the artist would
-    be repeated on every track.
-
-    So: "01 - Title.flac" for multi-track (album/playlist, where order matters),
-    "Title.flac" for a single track. The title is read from the file after
-    tagging — the engine just wrote the authoritative one there — through
-    mutagen, which is in-process: ffprobe per track would spawn a process per
-    song and block the pinned loop for an album's worth of them.
+    Telegram channels are flat (no folders), so "Artist - Title.flac" is much
+    clearer there and when downloaded to a phone/PC than a bare "Intro.flac".
+    For multi-track albums/playlists, lead with the track number ("01 - ...").
     """
     from bot.core.text import safe_filename
 
     out: list[tuple] = []
     many = len(items) > 1
+    common = common_tags or {}
+    pt = per_track or {}
     for i, it in enumerate(items):
         path, ext = it["path"], it["ext"]
-        title = _title_of(path) if _is_audio(path) else ""
-        base = title or os.path.splitext(os.path.basename(path))[0]
-        # A provider's temporary name ("dl_a1b2c3") is not a title; prefer the
-        # resolved identity over it.
+        ftags = _read_file_tags(path) if _is_audio(path) else {}
+        own = pt.get(it.get("tag_key") or "") or common
+        title = (ftags.get("title") or str(own.get("title") or "")).strip()
+        artist = (ftags.get("artist") or str(own.get("performer") or own.get("artist") or "")).strip()
+        if artist and title:
+            base = title if title.lower().startswith(artist.lower() + " -") else f"{artist} - {title}"
+        elif title:
+            base = title
+        else:
+            base = os.path.splitext(os.path.basename(path))[0]
         if not base or base.startswith("dl_"):
             base = fallback
-        # The engine already de-duplicates titles for collections; a track
-        # number is what makes an album sort correctly, so it leads the name.
+        base = _clean_name(base, limit=110)
         if many:
             base = f"{i + 1:02d} - {base}"
         safe = safe_filename(base, ext, fallback="")
@@ -151,36 +151,55 @@ async def _name_tracks(items: list[dict], trash: list[str], fallback: str) -> li
     return out
 
 
-def _title_of(path: str) -> str:
-    """Read TITLE straight from the file with mutagen.
+def _read_file_tags(path: str) -> dict:
+    """Read common audio tags + duration straight from disk with mutagen.
 
-    Returns "" when the format is unknown or the tag is absent — the caller
-    then falls back to the engine's own name.
+    In-process (no ffprobe spawn per track), works across FLAC/Vorbis, MP3/ID3,
+    and M4A/MP4 containers. Returns an empty dict on failure.
     """
+    out: dict = {}
     try:
         import mutagen
 
         f = mutagen.File(path)
         if f is None:
-            return ""
+            return out
+        if getattr(f, "info", None) and getattr(f.info, "length", 0):
+            out["duration"] = int(round(float(f.info.length)))
         tags = f.tags or {}
-        # Vorbis comments keep their original case; MP4 uses atom names; ID3
-        # returns frames. Cover all three without importing each format.
-        for key in ("TITLE", "title", "©nam", "TIT2"):
-            try:
-                val = tags.get(key)
-            except Exception:  # noqa: BLE001 - some tag objects raise on unknown keys
-                continue
-            if hasattr(val, "text"):  # ID3 frame
-                val = val.text
-            if isinstance(val, (list, tuple)):
-                val = val[0] if val else ""
-            text = str(val or "").strip()
-            if text:
-                return text
-    except Exception as e:  # noqa: BLE001 - naming is cosmetic
-        _log(f"read title failed ({path}): {type(e).__name__}: {e}")
-    return ""
+
+        def first(keys: tuple[str, ...]) -> str:
+            for key in keys:
+                try:
+                    val = tags.get(key)
+                except Exception:  # noqa: BLE001
+                    continue
+                if val is None:
+                    continue
+                if hasattr(val, "text"):
+                    val = val.text
+                if isinstance(val, (list, tuple)):
+                    val = val[0] if val else ""
+                text = str(val or "").strip()
+                if text:
+                    return text
+            return ""
+
+        mapping = (
+            ("title", ("TITLE", "title", "©nam", "TIT2")),
+            ("artist", ("ARTIST", "artist", "©ART", "TPE1")),
+            ("album", ("ALBUM", "album", "©alb", "TALB")),
+            ("albumartist", ("ALBUMARTIST", "albumartist", "album_artist", "aART", "TPE2")),
+            ("date", ("DATE", "date", "ORIGINALDATE", "©day", "TDRC")),
+            ("isrc", ("ISRC", "isrc", "TSRC")),
+        )
+        for field, keys in mapping:
+            v = first(keys)
+            if v:
+                out[field] = v
+    except Exception as e:  # noqa: BLE001 - tagging readback is best-effort
+        _log(f"read tags failed ({path}): {type(e).__name__}: {e}")
+    return out
 
 
 def main() -> int:
@@ -287,44 +306,84 @@ def main() -> int:
             base_name = _clean_name(_media_name(data) or res.get("name_hint") or "track")
             await _tag_items(items, trash, tags, data.get("tags_per_track") or None)
 
-            # TeleDrive files land in Music/<Artist>/, so repeating the artist
-            # in the filename ("Raim Laode - iqro'.flac" inside "Raim Laode/")
-            # is noise. Name each track after its own title, prefixed with the
-            # track number when it belongs to an album — the layout every player
-            # and every library tool expects.
-            renamed = await _name_tracks(items, trash, base_name)
+            # Rename AFTER tagging so tags_per_track lookups match and the file
+            # on disk already carries authoritative Artist/Title tags.
+            renamed = _name_tracks(items, trash, base_name,
+                                   data.get("tags_per_track") or None, tags)
             res["name_hint"] = base_name
 
             quality = str(tags.get("quality_note") or data.get("quality_note") or "")
+            keep_paths: set[str] = set()
             for it, name in renamed:
                 try:
                     size = os.path.getsize(it["path"])
                 except OSError:
                     continue
                 own = (data.get("tags_per_track") or {}).get(it.get("tag_key") or "") or tags
-                # The file on disk is the source of truth after tagging (the
-                # engine writes real title/artist there); read them back so the
-                # Telegram document carries a playable title/performer too.
+                # Read back authoritative metadata from disk (mutagen + ffprobe
+                # fallback for duration) so Telegram's audio bubble gets real
+                # title, performer, album, date, ISRC, duration and cover thumb.
+                ftags = _read_file_tags(it["path"]) if _is_audio(it["path"]) else {}
                 meta = audio_meta(it["path"]) if _is_audio(it["path"]) else {}
+                duration = int(meta.get("duration") or ftags.get("duration") or 0)
 
                 # An audio EXTENSION is not an audio FILE. A URL that resolved to
-                # a page rather than a track (an artist page, a marketing page)
-                # yields the page's cover image named ".mp3" — uploading that
-                # gives the cloud a 5-second "song" that is really a JPEG. Report
-                # it as non-audio so the worker uploads it as a plain file and
-                # never claims it is playable.
-                kind = "audio" if (meta.get("duration") or 0) > 0 and _is_audio(it["path"]) else "other"
+                # a page rather than a track yields the page's cover image named
+                # ".mp3". Report it as non-audio unless it has real audio duration.
+                kind = "audio" if duration > 0 and _is_audio(it["path"]) else "other"
+
+                thumb_path = str(it.get("thumb") or "")
+                if thumb_path and not os.path.isfile(thumb_path):
+                    thumb_path = ""
+                if not thumb_path and kind == "audio":
+                    # Per-track cover fallback (e.g. playlist with mixed albums).
+                    cov_url = str(own.get("cover") or tags.get("cover") or "")
+                    if cov_url:
+                        try:
+                            from bot.domain.media.tags import cover_thumb, prepare_cover
+                            cov = await prepare_cover(cov_url, it["path"], trash)
+                            if cov and cov.get("path"):
+                                thumb_path = await cover_thumb(str(cov["path"]), trash)
+                        except Exception:  # noqa: BLE001
+                            thumb_path = ""
+
+                track_title = str(ftags.get("title") or meta.get("title") or own.get("title") or "").strip()
+                track_artist = str(ftags.get("artist") or meta.get("performer")
+                                   or own.get("performer") or own.get("artist") or "").strip()
+                track_album = str(ftags.get("album") or own.get("album") or "").strip()
+                track_album_artist = str(ftags.get("albumartist") or own.get("albumartist")
+                                         or own.get("album_artist") or "").strip()
+                track_date = str(ftags.get("date") or own.get("date") or own.get("originaldate") or "").strip()
+                track_isrc = str(ftags.get("isrc") or own.get("isrc") or "").strip()
+                track_quality = str(own.get("quality_note") or quality or "").strip()
+
                 res["tracks"].append({
                     "path": it["path"], "name": name,
                     "mime": _mime(it["path"]) if kind == "audio" else "application/octet-stream",
                     "size": size,
                     "kind": kind,
-                    "quality": quality if kind == "audio" else "",
-                    "title": str(meta.get("title") or own.get("title") or ""),
-                    "artist": str(meta.get("performer") or own.get("performer") or ""),
-                    "album": str(own.get("album") or ""),
-                    "duration": int(meta.get("duration") or 0)})
+                    "quality": track_quality if kind == "audio" else "",
+                    "title": track_title,
+                    "artist": track_artist,
+                    "album": track_album,
+                    "album_artist": track_album_artist,
+                    "date": track_date,
+                    "isrc": track_isrc,
+                    "thumb": thumb_path,
+                    "duration": duration})
+                keep_paths.add(it["path"])
                 res["cleanup"]["files"].append(it["path"])
+                if thumb_path:
+                    keep_paths.add(thumb_path)
+                    res["cleanup"]["files"].append(thumb_path)
+
+            # Remove intermediate temp files (raw covers, etc.) that Go does not need.
+            for p in trash:
+                if p and p not in keep_paths:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
             res["track_count"] = len(res["tracks"])
             res["ok"] = bool(res["tracks"])
